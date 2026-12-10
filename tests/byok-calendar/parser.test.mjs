@@ -781,3 +781,83 @@ test("7-day week view starts on Today as the first column for upcoming events", 
   assert.ok(!viz.svg.includes(">6<"));
   assert.ok(viz.svg.includes(">17<"));
 });
+
+test("conflicts more than a week out stay in month/far view instead of jumping into day timeline", () => {
+  const now = new Date(2026, 11, 11, 1, 5, 0);
+
+  // Sunday Dec 20 (deltaDays = 9, past the right edge of the first month row) with an overlapping event
+  const monthConflict = renderEventVisualization({
+    title: "Dinner with Bob",
+    startDate: new Date(2026, 11, 20, 20, 0, 0),
+    endDate: new Date(2026, 11, 20, 21, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "e-nextwk",
+        title: "Tennis",
+        startDate: new Date(2026, 11, 20, 19, 30, 0).toISOString(),
+        endDate: new Date(2026, 11, 20, 21, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Calendar",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+  });
+
+  assert.equal(monthConflict.kind, "month");
+  assert.equal(monthConflict.conflicts.overlappingTimed.length, 1);
+  assert.ok(monthConflict.svg.includes("60m Overlap"));
+  assert.ok(monthConflict.svg.includes("Overlaps Tennis"));
+  assert.ok(monthConflict.svg.includes("December 2026"));
+
+  // Far-out (>90 days) with conflict stays in far view
+  const farConflict = renderEventVisualization({
+    title: "Dentist",
+    startDate: new Date(2027, 4, 10, 14, 0, 0),
+    endDate: new Date(2027, 4, 10, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "e-far",
+        title: "Flight",
+        startDate: new Date(2027, 4, 10, 13, 0, 0).toISOString(),
+        endDate: new Date(2027, 4, 10, 16, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Travel",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+  });
+
+  assert.equal(farConflict.kind, "far");
+  assert.equal(farConflict.conflicts.overlappingTimed.length, 1);
+  assert.ok(farConflict.svg.includes("60m Overlap"));
+  assert.ok(farConflict.svg.includes("Overlaps Flight"));
+
+  // Near-term conflict (Tomorrow, deltaDays = 1) still uses single-day conflict timeline
+  const nearConflict = renderEventVisualization({
+    title: "Dinner with Bob",
+    startDate: new Date(2026, 11, 12, 20, 0, 0),
+    endDate: new Date(2026, 11, 12, 21, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "e-tmrw",
+        title: "Tennis",
+        startDate: new Date(2026, 11, 12, 19, 30, 0).toISOString(),
+        endDate: new Date(2026, 11, 12, 21, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Calendar",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+  });
+
+  assert.equal(nearConflict.kind, "conflict");
+});

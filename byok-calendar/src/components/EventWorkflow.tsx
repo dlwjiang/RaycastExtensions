@@ -1126,12 +1126,13 @@ function ConfirmEventView({
     const hasTimedConflict = conflicts.overlappingTimed.length > 0;
     const isPlainSingleDayTimed = !draft.sourceTimezone && dayKey === endDayKey && draft.alternateDates.length === 0;
 
+    const isNearTerm = deltaDays >= -2 && deltaDays <= 6;
     let targetKind: "conflict" | "same-day" | "week-timed" | null = null;
-    if (hasTimedConflict) {
+    if (hasTimedConflict && isNearTerm) {
       targetKind = "conflict";
     } else if (isPlainSingleDayTimed && dayKey === todayKey) {
       targetKind = "same-day";
-    } else if (isPlainSingleDayTimed && deltaDays >= -2 && deltaDays <= 6) {
+    } else if (isPlainSingleDayTimed && isNearTerm) {
       targetKind = "week-timed";
     }
 

@@ -1632,19 +1632,33 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
   return svgWrap(W, H, p, top + cards + footerBar);
 }
 
-function renderMonthSvg(input: VizInput, p: Palette, now: Date, dayEventCount: number): string {
+function renderMonthSvg(
+  input: VizInput,
+  p: Palette,
+  now: Date,
+  dayEventCount: number,
+  conflicts: ConflictAnalysis,
+): string {
   const W = 560;
   const H = 304;
-  const badge = formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
+  const hasConflict = !input.isAllDay && conflicts.overlappingTimed.length > 0;
+  const accent = hasConflict ? p.amber : p.indigo;
+  const accentSoft = hasConflict ? p.amberSoft : p.indigoSoft;
+  const accentBorder = hasConflict ? p.amberBorder : p.indigoBorder;
+  const badge = hasConflict
+    ? conflicts.overlappingTimed.length === 1
+      ? `${conflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+      : `${conflicts.overlappingTimed.length} Overlaps`
+    : formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
   const top = svgTopBar(
     W,
     p,
     input.title,
     formatSubtitle(input.startDate, input.endDate, input.isAllDay, input.calendarTitle),
     badge,
-    p.indigo,
-    p.indigoSoft,
-    p.indigoBorder,
+    accent,
+    accentSoft,
+    accentBorder,
   );
 
   const year = input.startDate.getFullYear();
@@ -1674,7 +1688,7 @@ function renderMonthSvg(input: VizInput, p: Palette, now: Date, dayEventCount: n
     const isToday = c.dateKey === todayKey;
 
     if (isTarget) {
-      grid += `<rect x="${cx - 15}" y="${cy - 11}" width="30" height="22" rx="7" fill="${p.indigo}"/>`;
+      grid += `<rect x="${cx - 15}" y="${cy - 11}" width="30" height="22" rx="7" fill="${accent}"/>`;
       grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">${c.day}</text>`;
     } else {
       if (isToday) {
@@ -1698,25 +1712,35 @@ function renderMonthSvg(input: VizInput, p: Palette, now: Date, dayEventCount: n
   const timeText = input.isAllDay
     ? "All-day event"
     : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
-  const loadText =
-    dayEventCount > 0
-      ? `${dayEventCount} other ${dayEventCount === 1 ? "event" : "events"} that day`
-      : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`;
+  const primaryConflict = conflicts.overlappingTimed[0];
+  const loadLine = hasConflict
+    ? `
+    <circle cx="${rx + 18}" cy="${calY + 180}" r="3.2" fill="${p.amber}"/>
+    <text x="${rx + 26}" y="${calY + 184}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
+      conflicts.overlappingTimed.length === 1
+        ? `Overlaps ${truncateVisual(primaryConflict.event.title, 15)}`
+        : `${conflicts.overlappingTimed.length} overlapping events`,
+    )}</text>`
+    : `<text x="${rx + 14}" y="${calY + 184}" fill="${p.text2}" font-size="10.5">${escapeXml(
+        dayEventCount > 0
+          ? `${dayEventCount} other ${dayEventCount === 1 ? "event" : "events"} that day`
+          : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`,
+      )}</text>`;
 
   const rightPanel = `
     <rect x="${rx}" y="${calY + 4}" width="${rw}" height="198" rx="12" fill="${p.surface}" stroke="${p.border}"/>
     <text x="${rx + 14}" y="${calY + 28}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
     <text x="${rx + 14}" y="${calY + 52}" fill="${p.text}" font-size="17.5" font-weight="700">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
-    <text x="${rx + 14}" y="${calY + 70}" fill="${p.indigo}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
+    <text x="${rx + 14}" y="${calY + 70}" fill="${accent}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
     <line x1="${rx + 14}" y1="${calY + 86}" x2="${rx + rw - 14}" y2="${calY + 86}" stroke="${p.gridLine}"/>
     <text x="${rx + 14}" y="${calY + 106}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">DISTANCE</text>
     <text x="${rx + 14}" y="${calY + 123}" fill="${p.text2}" font-size="11.5">${escapeXml(distText)}</text>
     <line x1="${rx + 14}" y1="${calY + 138}" x2="${rx + rw - 14}" y2="${calY + 138}" stroke="${p.gridLine}" stroke-width="2"/>
     <circle cx="${rx + 16}" cy="${calY + 138}" r="3.5" fill="${p.coral}"/>
-    <circle cx="${rx + rw - 16}" cy="${calY + 138}" r="4.5" fill="${p.indigo}"/>
+    <circle cx="${rx + rw - 16}" cy="${calY + 138}" r="4.5" fill="${accent}"/>
     <text x="${rx + 14}" y="${calY + 154}" fill="${p.text3}" font-size="9.5">${MONTH_SHORT[now.getMonth()]} ${now.getDate()}</text>
-    <text x="${rx + rw - 14}" y="${calY + 154}" text-anchor="end" fill="${p.indigo}" font-size="9.5" font-weight="600">${MONTH_SHORT[month]} ${targetDay}</text>
-    <text x="${rx + 14}" y="${calY + 184}" fill="${p.text2}" font-size="10.5">${escapeXml(loadText)}</text>
+    <text x="${rx + rw - 14}" y="${calY + 154}" text-anchor="end" fill="${accent}" font-size="9.5" font-weight="600">${MONTH_SHORT[month]} ${targetDay}</text>
+    ${loadLine}
   `;
 
   return svgWrap(W, H, p, top + grid + rightPanel);
@@ -1896,19 +1920,27 @@ function renderCrossMonthSvg(input: VizInput, p: Palette, now: Date): string {
   return svgWrap(W, H, p, top + leftM + rightM + bridge);
 }
 
-function renderFarOutSvg(input: VizInput, p: Palette, now: Date): string {
+function renderFarOutSvg(input: VizInput, p: Palette, now: Date, conflicts: ConflictAnalysis): string {
   const W = 560;
   const H = 304;
-  const badge = formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
+  const hasConflict = !input.isAllDay && conflicts.overlappingTimed.length > 0;
+  const accent = hasConflict ? p.amber : p.blue;
+  const accentSoft = hasConflict ? p.amberSoft : p.blueSoft;
+  const accentBorder = hasConflict ? p.amberBorder : p.blueBorder;
+  const badge = hasConflict
+    ? conflicts.overlappingTimed.length === 1
+      ? `${conflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+      : `${conflicts.overlappingTimed.length} Overlaps`
+    : formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
   const top = svgTopBar(
     W,
     p,
     input.title,
     formatSubtitle(input.startDate, input.endDate, input.isAllDay, input.calendarTitle),
     badge,
-    p.blue,
-    p.blueSoft,
-    p.blueBorder,
+    accent,
+    accentSoft,
+    accentBorder,
   );
 
   // 12-month horizon strip starting at current month
@@ -1931,8 +1963,8 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date): string {
     const showYr = i === 0 || d.getMonth() === 0 || isTarget;
     const x = sx + i * (mw + gap);
 
-    const fill = isTarget ? p.blue : isNow ? p.todayBg : isBetween ? p.blueSoft : p.surface;
-    const brd = isTarget ? p.blue : isNow ? p.todayRing : p.border;
+    const fill = isTarget ? accent : isNow ? p.todayBg : isBetween ? accentSoft : p.surface;
+    const brd = isTarget ? accent : isNow ? p.todayRing : p.border;
     const tc = isTarget ? "#ffffff" : isNow ? p.coral : p.text2;
 
     strip += `
@@ -1965,7 +1997,7 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date): string {
     const cy = calY + 38 + row * cellH + cellH / 2;
     const isTarget = c.inMonth && c.day === targetDay;
     if (isTarget) {
-      grid += `<rect x="${cx - 14}" y="${cy - 10}" width="28" height="20" rx="7" fill="${p.blue}"/>`;
+      grid += `<rect x="${cx - 14}" y="${cy - 10}" width="28" height="20" rx="7" fill="${accent}"/>`;
       grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${c.day}</text>`;
     } else {
       grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.25}" font-size="11">${c.day}</text>`;
@@ -1979,16 +2011,27 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date): string {
   const timeLine = input.isAllDay
     ? "All-day event"
     : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
+  const primaryConflict = conflicts.overlappingTimed[0];
+  const footerMeta = hasConflict
+    ? `
+    <text x="${rx + 14}" y="${calY + 128}" fill="${p.amber}" font-size="9.5" font-weight="650" letter-spacing="0.4">CONFLICT</text>
+    <text x="${rx + 14}" y="${calY + 144}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
+      conflicts.overlappingTimed.length === 1
+        ? `Overlaps ${truncateVisual(primaryConflict.event.title, 15)}`
+        : `${conflicts.overlappingTimed.length} overlapping events`,
+    )}</text>`
+    : `
+    <text x="${rx + 14}" y="${calY + 128}" fill="${p.text3}" font-size="10.5">Time:</text>
+    <text x="${rx + 14}" y="${calY + 144}" fill="${p.text2}" font-size="10.5" font-weight="550">${escapeXml(timeLine)}</text>`;
 
   const guard = `
     <rect x="${rx}" y="${calY + 2}" width="${rw}" height="156" rx="12" fill="${p.surface}" stroke="${p.border}"/>
     <text x="${rx + 14}" y="${calY + 24}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">${yrHeader}</text>
-    <text x="${rx + 14}" y="${calY + 52}" fill="${p.blue}" font-size="26" font-weight="750" letter-spacing="-0.8">${year}</text>
+    <text x="${rx + 14}" y="${calY + 52}" fill="${accent}" font-size="26" font-weight="750" letter-spacing="-0.8">${year}</text>
     <text x="${rx + 14}" y="${calY + 72}" fill="${p.text}" font-size="12" font-weight="600">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
     <text x="${rx + 14}" y="${calY + 90}" fill="${p.text2}" font-size="11">${deltaDays >= 0 ? `${deltaDays} days from today` : `${Math.abs(deltaDays)} days ago`}</text>
     <line x1="${rx + 14}" y1="${calY + 108}" x2="${rx + rw - 14}" y2="${calY + 108}" stroke="${p.gridLine}"/>
-    <text x="${rx + 14}" y="${calY + 128}" fill="${p.text3}" font-size="10.5">Time:</text>
-    <text x="${rx + 14}" y="${calY + 144}" fill="${p.text2}" font-size="10.5" font-weight="550">${escapeXml(timeLine)}</text>
+    ${footerMeta}
   `;
 
   return svgWrap(W, H, p, top + strip + grid + guard);
@@ -2096,11 +2139,13 @@ export function renderEventVisualization(input: VizInput): VizResult {
     !input.isAllDay && formatLocalDateOnly(input.startDate) !== formatLocalDateOnly(input.endDate);
   const hasAlternates = Boolean(input.alternateDates && input.alternateDates.length > 0);
 
+  const isNearTerm = deltaDays >= -2 && deltaDays <= 6;
+
   let kind: VizKind;
   let label: string;
   let svg: string;
 
-  if (!input.isAllDay && conflicts.overlappingTimed.length > 0) {
+  if (!input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
     kind = "conflict";
     label = "Conflict Warning";
     svg = input.weekDayZoom
@@ -2132,24 +2177,24 @@ export function renderEventVisualization(input: VizInput): VizResult {
     svg = input.weekDayZoom
       ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
       : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
-  } else if (deltaDays >= -2 && deltaDays <= 6 && !input.isAllDay) {
+  } else if (isNearTerm && !input.isAllDay) {
     kind = "week-timed";
     label = "7-Day Week View";
     svg = input.weekDayZoom
       ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
       : renderWeekTimedSvg(input, p, now);
-  } else if (deltaDays >= -2 && deltaDays <= 6 && input.isAllDay) {
+  } else if (isNearTerm && input.isAllDay) {
     kind = "week-allday";
     label = "7-Day Strip";
     svg = renderWeekAllDaySvg(input, p, now);
   } else if (deltaDays > 90 || input.startDate.getFullYear() > now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0)) {
     kind = "far";
     label = "12-Month Horizon";
-    svg = renderFarOutSvg(input, p, now);
+    svg = renderFarOutSvg(input, p, now, conflicts);
   } else {
     kind = "month";
     label = "Target Month";
-    svg = renderMonthSvg(input, p, now, dayEventCount);
+    svg = renderMonthSvg(input, p, now, dayEventCount, conflicts);
   }
 
   const dataUri = `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
