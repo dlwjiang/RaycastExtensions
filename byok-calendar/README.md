@@ -50,11 +50,8 @@ Every adjustment is available both via keyboard and as clickable **Quick Adjust*
 | `↵` | Save event to calendar | Save event to calendar |
 | `⌥ ←` / `⌥ →` | Move ±1 day *(or snap alternate date)* | Move ±1 day *(or snap alternate date)* |
 | `⌥ ↑` / `⌥ ↓` | Shift ±30 minutes *(stationary axis)* | Move ±1 week |
-| `⌘ ↑` / `⌘ ↓` | Jump ±1 week *(morphs into Month)* | Jump ±3 months *(morphs into Horizon)* |
-| `⌘ ←` / `⌘ →` | Step ±1 day | Jump ±1 month |
-| `⌘ ⇧ ←` / `⌘ ⇧ →` | Shrink / extend multi-day span (±1d) | Shrink / extend multi-day span (±1d) |
-| `⌘ ⇧ ↑` / `⌘ ⇧ ↓` | Shorten / extend duration (±15m) | — |
 | `⌘ S` | Snap to next free slot *(on conflict)* | — |
+| `⌘ D` | Change duration | — |
 | `⌘ L` | Switch target calendar | Switch target calendar |
 | `⌘ ⇧ A` | Toggle All-Day / Timed | Toggle All-Day / Timed |
 | `⌘ E` | Open full Edit Form | Open full Edit Form |

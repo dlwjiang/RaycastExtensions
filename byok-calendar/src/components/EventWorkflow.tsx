@@ -30,35 +30,71 @@ import {
   computeContextWindow,
   computeDayTransitionFrame,
   computeStableTimeAxis,
+  computeWeekDayZoomFrame,
   DayLayoutTransition,
   detectConflicts,
   getExistingEventKey,
   renderEventVisualization,
   TimeAxisWindow,
+  WeekDayZoomTransition,
 } from "../viz";
 
-const DAY_TRANSITION_STEPS = [0.08, 0.22, 0.38, 0.56, 0.74, 0.9, 1.0];
-const DAY_TRANSITION_FRAME_MS = 34;
+const VIZ_TRANSITION_STEPS = [0.08, 0.22, 0.38, 0.56, 0.74, 0.9, 1.0];
+const VIZ_TRANSITION_FRAME_MS = 34;
 
-interface ActiveDayTransition {
-  direction: "enter-conflict" | "leave-conflict";
-  dayKey: string;
-  fromStart: Date;
-  fromEnd: Date;
-  toStart: Date;
-  toEnd: Date;
-  splitEventKeys: string[];
-  overlapLabel?: string;
-  stepIndex: number;
-}
+type ActiveVizTransition =
+  | {
+      type: "day-split";
+      direction: "enter-conflict" | "leave-conflict";
+      dayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      splitEventKeys: string[];
+      overlapLabel?: string;
+      stepIndex: number;
+    }
+  | {
+      type: "week-day-zoom";
+      direction: "week-to-day" | "day-to-week";
+      focusDayKey: string;
+      weekDayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      daySideConflict: boolean;
+      splitEventKeys: string[];
+      overlapLabel?: string;
+      stepIndex: number;
+    };
 
-interface SingleDaySnapshot {
+interface TimedViewSnapshot {
   dayKey: string;
-  kind: "conflict" | "same-day";
+  kind: "conflict" | "same-day" | "week-timed";
   visualStart: Date;
   visualEnd: Date;
   splitEventKeys: string[];
   overlapLabel?: string;
+}
+
+function isSameCalendarWeek(date: Date, now: Date): boolean {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const sunStart = new Date(
+    todayStart.getFullYear(),
+    todayStart.getMonth(),
+    todayStart.getDate() - todayStart.getDay(),
+  );
+  const satEnd = new Date(sunStart.getFullYear(), sunStart.getMonth(), sunStart.getDate() + 6);
+  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
+  return targetStart.getTime() >= sunStart.getTime() && targetStart.getTime() <= satEnd.getTime();
+}
+
+function diffDaysLocal(a: Date, b: Date): number {
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.round((utcB - utcA) / 86_400_000);
 }
 
 const STANDARD_ALERTS: Array<{ value: string; title: string }> = [
@@ -132,20 +168,6 @@ function shiftDatePreservingTime(date: Date, deltaDays: number): Date {
   );
 }
 
-function shiftMonthPreservingTime(date: Date, deltaMonths: number): Date {
-  const firstOfTarget = new Date(date.getFullYear(), date.getMonth() + deltaMonths, 1);
-  const maxDay = new Date(firstOfTarget.getFullYear(), firstOfTarget.getMonth() + 1, 0).getDate();
-  return new Date(
-    firstOfTarget.getFullYear(),
-    firstOfTarget.getMonth(),
-    Math.min(date.getDate(), maxDay),
-    date.getHours(),
-    date.getMinutes(),
-    date.getSeconds(),
-    0,
-  );
-}
-
 interface EventWorkflowProps {
   initialPrompt?: string;
   autoGrabSelection?: boolean;
@@ -181,8 +203,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
 
   const calendarsRef = useRef<CalendarInfo[]>([]);
   const timeAxisRef = useRef<TimeAxisWindow | null>(null);
-  const prevSingleDayRef = useRef<SingleDaySnapshot | null>(null);
-  const [activeDayTransition, setActiveDayTransition] = useState<ActiveDayTransition | null>(null);
+  const prevTimedViewRef = useRef<TimedViewSnapshot | null>(null);
+  const [activeVizTransition, setActiveVizTransition] = useState<ActiveVizTransition | null>(null);
   const didBootstrapRef = useRef<boolean>(false);
   const isSavingRef = useRef<boolean>(false);
   const isParsingRef = useRef<boolean>(false);
@@ -286,8 +308,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       setStartDate(parsedStart);
       setEndDate(parsedEnd);
       timeAxisRef.current = parsed.isAllDay ? null : computeStableTimeAxis(parsedStart, parsedEnd, null, 8);
-      prevSingleDayRef.current = null;
-      setActiveDayTransition(null);
+      prevTimedViewRef.current = null;
+      setActiveVizTransition(null);
       setLocation(parsed.location);
       setNotes(parsed.notes);
       setUrl(parsed.url);
@@ -351,7 +373,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         await applyParsedEvent(parsed, cals);
         toast.style = Toast.Style.Success;
         toast.title = "Ready to confirm";
-        toast.message = "↵ Save · ⌥Arrows Move · ⌘Arrows Jump · ⌘E Edit";
+        toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
       } catch (err) {
         if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
           return;
@@ -486,56 +508,6 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       setSourceTimeSummary(null);
     },
     [isAllDay],
-  );
-
-  const handleNudgeMonths = useCallback(
-    (deltaMonths: number) => {
-      const nextStart = shiftMonthPreservingTime(startDate, deltaMonths);
-      if (isAllDay) {
-        const startDay = parseDateInput(formatLocalDateOnly(startDate), true);
-        const endDay = parseDateInput(formatLocalDateOnly(endDate), true);
-        const span = Math.max(0, Math.round((endDay.getTime() - startDay.getTime()) / 86_400_000));
-        setStartDate(nextStart);
-        setEndDate(shiftDatePreservingTime(nextStart, span));
-      } else {
-        const durationMs = Math.max(15 * 60_000, endDate.getTime() - startDate.getTime());
-        setStartDate(nextStart);
-        setEndDate(new Date(nextStart.getTime() + durationMs));
-      }
-      setAlternateDates([]);
-    },
-    [endDate, isAllDay, startDate],
-  );
-
-  const handleAdjustSpanDays = useCallback(
-    (deltaDays: number) => {
-      const startDay = parseDateInput(formatLocalDateOnly(startDate), true);
-      const endDay = parseDateInput(formatLocalDateOnly(endDate), true);
-      const currentSpan = Math.max(1, Math.round((endDay.getTime() - startDay.getTime()) / 86_400_000) + 1);
-      const nextSpan = Math.max(1, currentSpan + deltaDays);
-
-      if (nextSpan > 1 && !isAllDay) {
-        setIsAllDay(true);
-        setStartDate(startDay);
-        setEndDate(shiftDatePreservingTime(startDay, nextSpan - 1));
-        setSourceTimezone(null);
-        setSourceTimeSummary(null);
-      } else {
-        setEndDate(shiftDatePreservingTime(startDay, nextSpan - 1));
-      }
-      setAlternateDates([]);
-    },
-    [endDate, isAllDay, startDate],
-  );
-
-  const handleAdjustDurationMinutes = useCallback(
-    (deltaMinutes: number) => {
-      if (isAllDay) return;
-      const currentDur = Math.max(15, Math.round((endDate.getTime() - startDate.getTime()) / 60_000));
-      const nextDur = Math.max(15, Math.min(720, currentDur + deltaMinutes));
-      setEndDate(new Date(startDate.getTime() + nextDur * 60_000));
-    },
-    [endDate, isAllDay, startDate],
   );
 
   const handleSetDurationMinutes = useCallback(
@@ -704,36 +676,43 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     }
   };
 
-  const singleDayTransitionPlan = useMemo(() => {
+  const vizTransitionPlan = useMemo(() => {
     if (!hasParsedEvent || phase !== "confirm" || isAllDay) {
       return {
-        effectiveTransition: null as ActiveDayTransition | null,
-        frame: null as DayLayoutTransition | null,
-        snapshot: null as SingleDaySnapshot | null,
+        effectiveTransition: null as ActiveVizTransition | null,
+        dayFrame: null as DayLayoutTransition | null,
+        zoomFrame: null as WeekDayZoomTransition | null,
+        snapshot: null as TimedViewSnapshot | null,
       };
     }
 
     const now = new Date();
     const dayKey = formatLocalDateOnly(startDate);
     const endDayKey = formatLocalDateOnly(endDate);
+    const todayKey = formatLocalDateOnly(now);
+    const deltaDays = diffDaysLocal(now, startDate);
     const conflicts = detectConflicts(startDate, endDate, false, existingEvents);
     const hasTimedConflict = conflicts.overlappingTimed.length > 0;
-    const isPlainSameDay =
-      !hasTimedConflict &&
-      !sourceTimezone &&
-      dayKey === endDayKey &&
-      alternateDates.length === 0 &&
-      dayKey === formatLocalDateOnly(now);
+    const isPlainSingleDayTimed = !sourceTimezone && dayKey === endDayKey && alternateDates.length === 0;
 
-    if (!hasTimedConflict && !isPlainSameDay) {
+    let targetKind: "conflict" | "same-day" | "week-timed" | null = null;
+    if (hasTimedConflict) {
+      targetKind = "conflict";
+    } else if (isPlainSingleDayTimed && dayKey === todayKey) {
+      targetKind = "same-day";
+    } else if (isPlainSingleDayTimed && (isSameCalendarWeek(startDate, now) || (deltaDays >= -2 && deltaDays <= 6))) {
+      targetKind = "week-timed";
+    }
+
+    if (!targetKind) {
       return {
-        effectiveTransition: null as ActiveDayTransition | null,
-        frame: null as DayLayoutTransition | null,
-        snapshot: null as SingleDaySnapshot | null,
+        effectiveTransition: null as ActiveVizTransition | null,
+        dayFrame: null as DayLayoutTransition | null,
+        zoomFrame: null as WeekDayZoomTransition | null,
+        snapshot: null as TimedViewSnapshot | null,
       };
     }
 
-    const targetKind: "conflict" | "same-day" = hasTimedConflict ? "conflict" : "same-day";
     const splitEventKeys = conflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
     const overlapLabel = hasTimedConflict
       ? conflicts.overlappingTimed.length === 1
@@ -741,60 +720,151 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         : `${conflicts.overlappingTimed.length} Overlaps`
       : undefined;
 
-    let effectiveTransition: ActiveDayTransition | null = null;
-    const prev = prevSingleDayRef.current;
+    const isTargetDayView = targetKind === "conflict" || targetKind === "same-day";
+    let effectiveTransition: ActiveVizTransition | null = null;
+    const prev = prevTimedViewRef.current;
 
+    // Continue an in-flight transition if it still matches the target mode
     if (
-      activeDayTransition &&
-      activeDayTransition.dayKey === dayKey &&
-      ((activeDayTransition.direction === "leave-conflict" && targetKind === "same-day") ||
-        (activeDayTransition.direction === "enter-conflict" && targetKind === "conflict"))
+      activeVizTransition &&
+      activeVizTransition.type === "day-split" &&
+      activeVizTransition.dayKey === dayKey &&
+      ((activeVizTransition.direction === "leave-conflict" && targetKind === "same-day") ||
+        (activeVizTransition.direction === "enter-conflict" && targetKind === "conflict"))
     ) {
       effectiveTransition = {
-        ...activeDayTransition,
+        ...activeVizTransition,
         toStart: startDate,
         toEnd: endDate,
-        splitEventKeys: targetKind === "conflict" ? splitEventKeys : activeDayTransition.splitEventKeys,
-        overlapLabel: targetKind === "conflict" ? overlapLabel : activeDayTransition.overlapLabel,
+        splitEventKeys: targetKind === "conflict" ? splitEventKeys : activeVizTransition.splitEventKeys,
+        overlapLabel: targetKind === "conflict" ? overlapLabel : activeVizTransition.overlapLabel,
       };
-    } else if (prev && prev.dayKey === dayKey && prev.kind !== targetKind) {
-      const direction = targetKind === "same-day" ? "leave-conflict" : "enter-conflict";
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "week-day-zoom" &&
+      ((activeVizTransition.direction === "week-to-day" &&
+        isTargetDayView &&
+        activeVizTransition.focusDayKey === dayKey) ||
+        (activeVizTransition.direction === "day-to-week" &&
+          targetKind === "week-timed" &&
+          activeVizTransition.weekDayKey === dayKey))
+    ) {
       effectiveTransition = {
-        direction,
-        dayKey,
-        fromStart: prev.visualStart,
-        fromEnd: prev.visualEnd,
+        ...activeVizTransition,
         toStart: startDate,
         toEnd: endDate,
-        splitEventKeys: direction === "leave-conflict" ? prev.splitEventKeys : splitEventKeys,
-        overlapLabel: direction === "leave-conflict" ? prev.overlapLabel : overlapLabel,
-        stepIndex: 0,
+        daySideConflict:
+          activeVizTransition.direction === "week-to-day"
+            ? targetKind === "conflict"
+            : activeVizTransition.daySideConflict,
+        splitEventKeys:
+          activeVizTransition.direction === "week-to-day" ? splitEventKeys : activeVizTransition.splitEventKeys,
+        overlapLabel: activeVizTransition.direction === "week-to-day" ? overlapLabel : activeVizTransition.overlapLabel,
       };
+    } else if (prev) {
+      const wasDayView = prev.kind === "conflict" || prev.kind === "same-day";
+      if (prev.kind === "week-timed" && isTargetDayView) {
+        effectiveTransition = {
+          type: "week-day-zoom",
+          direction: "week-to-day",
+          focusDayKey: dayKey,
+          weekDayKey: prev.dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: startDate,
+          toEnd: endDate,
+          daySideConflict: targetKind === "conflict",
+          splitEventKeys,
+          overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (wasDayView && targetKind === "week-timed") {
+        effectiveTransition = {
+          type: "week-day-zoom",
+          direction: "day-to-week",
+          focusDayKey: prev.dayKey,
+          weekDayKey: dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: startDate,
+          toEnd: endDate,
+          daySideConflict: prev.kind === "conflict",
+          splitEventKeys: prev.splitEventKeys,
+          overlapLabel: prev.overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (wasDayView && isTargetDayView && prev.dayKey === dayKey && prev.kind !== targetKind) {
+        const direction = targetKind === "same-day" ? "leave-conflict" : "enter-conflict";
+        effectiveTransition = {
+          type: "day-split",
+          direction,
+          dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: startDate,
+          toEnd: endDate,
+          splitEventKeys: direction === "leave-conflict" ? prev.splitEventKeys : splitEventKeys,
+          overlapLabel: direction === "leave-conflict" ? prev.overlapLabel : overlapLabel,
+          stepIndex: 0,
+        };
+      }
     }
 
-    const frame = effectiveTransition
-      ? computeDayTransitionFrame(
+    let dayFrame: DayLayoutTransition | null = null;
+    let zoomFrame: WeekDayZoomTransition | null = null;
+    if (effectiveTransition) {
+      const progress = VIZ_TRANSITION_STEPS[Math.min(effectiveTransition.stepIndex, VIZ_TRANSITION_STEPS.length - 1)];
+      if (effectiveTransition.type === "day-split") {
+        dayFrame = computeDayTransitionFrame(
           effectiveTransition.direction,
-          DAY_TRANSITION_STEPS[Math.min(effectiveTransition.stepIndex, DAY_TRANSITION_STEPS.length - 1)],
+          progress,
           effectiveTransition.fromStart,
           effectiveTransition.fromEnd,
           effectiveTransition.toStart,
           effectiveTransition.toEnd,
           effectiveTransition.splitEventKeys,
           effectiveTransition.overlapLabel,
-        )
-      : null;
+        );
+      } else if (progress < 0.999) {
+        zoomFrame = computeWeekDayZoomFrame(
+          effectiveTransition.direction,
+          progress,
+          effectiveTransition.focusDayKey,
+          effectiveTransition.weekDayKey,
+          effectiveTransition.fromStart,
+          effectiveTransition.fromEnd,
+          effectiveTransition.toStart,
+          effectiveTransition.toEnd,
+          effectiveTransition.daySideConflict,
+          effectiveTransition.splitEventKeys,
+          effectiveTransition.overlapLabel,
+        );
+      }
+    }
 
-    const snapshot: SingleDaySnapshot = {
+    const visualStart = dayFrame?.visualStartDate ?? zoomFrame?.visualStartDate ?? startDate;
+    const visualEnd = dayFrame?.visualEndDate ?? zoomFrame?.visualEndDate ?? endDate;
+
+    const snapshot: TimedViewSnapshot = {
       dayKey,
       kind: targetKind,
-      visualStart: frame ? frame.visualStartDate : startDate,
-      visualEnd: frame ? frame.visualEndDate : endDate,
-      splitEventKeys: targetKind === "conflict" ? splitEventKeys : (effectiveTransition?.splitEventKeys ?? []),
-      overlapLabel: targetKind === "conflict" ? overlapLabel : effectiveTransition?.overlapLabel,
+      visualStart,
+      visualEnd,
+      splitEventKeys:
+        targetKind === "conflict"
+          ? splitEventKeys
+          : effectiveTransition?.type === "day-split"
+            ? effectiveTransition.splitEventKeys
+            : [],
+      overlapLabel:
+        targetKind === "conflict"
+          ? overlapLabel
+          : effectiveTransition?.type === "day-split"
+            ? effectiveTransition.overlapLabel
+            : undefined,
     };
 
-    return { effectiveTransition, frame, snapshot };
+    return { effectiveTransition, dayFrame, zoomFrame, snapshot };
   }, [
     hasParsedEvent,
     phase,
@@ -804,34 +874,34 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     existingEvents,
     sourceTimezone,
     alternateDates,
-    activeDayTransition,
+    activeVizTransition,
   ]);
 
   useEffect(() => {
-    prevSingleDayRef.current = singleDayTransitionPlan.snapshot;
-    const tr = singleDayTransitionPlan.effectiveTransition;
+    prevTimedViewRef.current = vizTransitionPlan.snapshot;
+    const tr = vizTransitionPlan.effectiveTransition;
     if (!tr) {
-      if (activeDayTransition !== null) {
-        setActiveDayTransition(null);
+      if (activeVizTransition !== null) {
+        setActiveVizTransition(null);
       }
       return;
     }
 
-    if (tr.stepIndex >= DAY_TRANSITION_STEPS.length - 1) {
-      if (activeDayTransition !== null) {
-        setActiveDayTransition(null);
+    if (tr.stepIndex >= VIZ_TRANSITION_STEPS.length - 1) {
+      if (activeVizTransition !== null) {
+        setActiveVizTransition(null);
       }
       return;
     }
 
     const timer = setTimeout(() => {
-      setActiveDayTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
-    }, DAY_TRANSITION_FRAME_MS);
+      setActiveVizTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
+    }, VIZ_TRANSITION_FRAME_MS);
 
     return () => {
       clearTimeout(timer);
     };
-  }, [singleDayTransitionPlan, activeDayTransition]);
+  }, [vizTransitionPlan, activeVizTransition]);
 
   const viz = useMemo(() => {
     if (!hasParsedEvent) return null;
@@ -853,7 +923,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       existingEvents,
       appearance: environment.appearance,
       timeAxis: stableAxis,
-      dayTransition: singleDayTransitionPlan.frame,
+      dayTransition: vizTransitionPlan.dayFrame,
+      weekDayZoom: vizTransitionPlan.zoomFrame,
     });
   }, [
     hasParsedEvent,
@@ -868,7 +939,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     sourceTimeSummary,
     alternateDates,
     existingEvents,
-    singleDayTransitionPlan.frame,
+    vizTransitionPlan.dayFrame,
+    vizTransitionPlan.zoomFrame,
   ]);
 
   // =========================================================================
@@ -983,14 +1055,6 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       .sort()
       .pop();
     const nextAlt = alternateDates.filter((k) => k > currentKey).sort()[0];
-    const spanDays = Math.max(
-      1,
-      Math.round(
-        (parseDateInput(formatLocalDateOnly(endDate), true).getTime() -
-          parseDateInput(formatLocalDateOnly(startDate), true).getTime()) /
-          86_400_000,
-      ) + 1,
-    );
     const isTimeVertical =
       !isAllDay &&
       (viz.kind === "same-day" ||
@@ -1101,22 +1165,12 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
                 <>
                   <Detail.Metadata.TagList.Item text="⌥↑ −30m" onAction={() => handleShiftMinutes(-30)} />
                   <Detail.Metadata.TagList.Item text="⌥↓ +30m" onAction={() => handleShiftMinutes(30)} />
-                  <Detail.Metadata.TagList.Item text="⌘↑ −1wk" onAction={() => handleNudgeDays(-7)} />
-                  <Detail.Metadata.TagList.Item text="⌘↓ +1wk" onAction={() => handleNudgeDays(7)} />
                 </>
               ) : (
                 <>
                   <Detail.Metadata.TagList.Item text="⌥↑ −1wk" onAction={() => handleNudgeDays(-7)} />
                   <Detail.Metadata.TagList.Item text="⌥↓ +1wk" onAction={() => handleNudgeDays(7)} />
-                  <Detail.Metadata.TagList.Item text="⌘← −1mo" onAction={() => handleNudgeMonths(-1)} />
-                  <Detail.Metadata.TagList.Item text="⌘→ +1mo" onAction={() => handleNudgeMonths(1)} />
-                  <Detail.Metadata.TagList.Item text="⌘↑ −3mo" onAction={() => handleNudgeMonths(-3)} />
-                  <Detail.Metadata.TagList.Item text="⌘↓ +3mo" onAction={() => handleNudgeMonths(3)} />
                 </>
-              )}
-              <Detail.Metadata.TagList.Item text="⌘⇧→ +1d Span" onAction={() => handleAdjustSpanDays(1)} />
-              {spanDays > 1 && (
-                <Detail.Metadata.TagList.Item text="⌘⇧← −1d Span" onAction={() => handleAdjustSpanDays(-1)} />
               )}
               <Detail.Metadata.TagList.Item
                 text={isAllDay ? "⌘⇧A Timed" : "⌘⇧A All-Day"}
@@ -1146,7 +1200,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
               />
             </ActionPanel.Section>
 
-            <ActionPanel.Section title="Small Steps (Option + Arrows)">
+            <ActionPanel.Section title="Adjust (Option + Arrows)">
               <Action
                 title={prevAlt ? `Snap to Alternate Date (${prevAlt})` : "Move Earlier (−1 Day)"}
                 icon={Icon.ArrowLeft}
@@ -1192,72 +1246,17 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
               )}
             </ActionPanel.Section>
 
-            <ActionPanel.Section title="Big Jumps (Command + Arrows)">
-              <Action
-                title={isTimeVertical ? "Jump Earlier (−1 Week)" : "Jump Earlier (−3 Months)"}
-                icon={Icon.ChevronUp}
-                shortcut={{ modifiers: ["cmd"], key: "arrowUp" }}
-                onAction={() => (isTimeVertical ? handleNudgeDays(-7) : handleNudgeMonths(-3))}
-              />
-              <Action
-                title={isTimeVertical ? "Jump Later (+1 Week)" : "Jump Later (+3 Months)"}
-                icon={Icon.ChevronDown}
-                shortcut={{ modifiers: ["cmd"], key: "arrowDown" }}
-                onAction={() => (isTimeVertical ? handleNudgeDays(7) : handleNudgeMonths(3))}
-              />
-              <Action
-                title={isTimeVertical ? "Grid Step Earlier (−1 Day)" : "Jump Earlier (−1 Month)"}
-                icon={Icon.ChevronLeft}
-                shortcut={{ modifiers: ["cmd"], key: "arrowLeft" }}
-                onAction={() => (isTimeVertical ? handleNudgeDays(-1) : handleNudgeMonths(-1))}
-              />
-              <Action
-                title={isTimeVertical ? "Grid Step Later (+1 Day)" : "Jump Later (+1 Month)"}
-                icon={Icon.ChevronRight}
-                shortcut={{ modifiers: ["cmd"], key: "arrowRight" }}
-                onAction={() => (isTimeVertical ? handleNudgeDays(1) : handleNudgeMonths(1))}
-              />
-            </ActionPanel.Section>
-
-            <ActionPanel.Section title="Span, Duration & Options">
-              <Action
-                title="Extend Multi Day Span (+1 Day)"
-                icon={Icon.PlusCircle}
-                shortcut={{ modifiers: ["cmd", "shift"], key: "arrowRight" }}
-                onAction={() => handleAdjustSpanDays(1)}
-              />
-              {spanDays > 1 && (
-                <Action
-                  title="Shrink Multi Day Span (−1 Day)"
-                  icon={Icon.MinusCircle}
-                  shortcut={{ modifiers: ["cmd", "shift"], key: "arrowLeft" }}
-                  onAction={() => handleAdjustSpanDays(-1)}
-                />
-              )}
+            <ActionPanel.Section title="Options">
               {!isAllDay && (
-                <>
-                  <Action
-                    title="Shorten Duration (−15 Min)"
-                    icon={Icon.Clock}
-                    shortcut={{ modifiers: ["cmd", "shift"], key: "arrowUp" }}
-                    onAction={() => handleAdjustDurationMinutes(-15)}
-                  />
-                  <Action
-                    title="Extend Duration (+15 Min)"
-                    icon={Icon.Clock}
-                    shortcut={{ modifiers: ["cmd", "shift"], key: "arrowDown" }}
-                    onAction={() => handleAdjustDurationMinutes(15)}
-                  />
-                  <ActionPanel.Submenu
-                    title="Change Duration"
-                    icon={Icon.Clock}
-                    shortcut={{ modifiers: ["cmd"], key: "d" }}
-                  >
-                    {QUICK_DURATIONS.map((d) => (
-                      <Action key={d.minutes} title={d.label} onAction={() => handleSetDurationMinutes(d.minutes)} />
-                    ))}
-                  </ActionPanel.Submenu>
-                </>
+                <ActionPanel.Submenu
+                  title="Change Duration"
+                  icon={Icon.Clock}
+                  shortcut={{ modifiers: ["cmd"], key: "d" }}
+                >
+                  {QUICK_DURATIONS.map((d) => (
+                    <Action key={d.minutes} title={d.label} onAction={() => handleSetDurationMinutes(d.minutes)} />
+                  ))}
+                </ActionPanel.Submenu>
               )}
               <Action
                 title={isAllDay ? "Switch to Timed Event" : "Switch to All Day Event"}

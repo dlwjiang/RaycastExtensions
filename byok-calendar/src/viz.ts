@@ -35,6 +35,27 @@ export interface DayLayoutTransition {
   overlapLabel?: string;
 }
 
+export interface WeekDayZoomTransition {
+  direction: "week-to-day" | "day-to-week";
+  /** 0 = 7-day week view, 1 = single-day expanded view */
+  zoomT: number;
+  /** 0 = week-side day column, 1 = focus day column (for week-to-day) or vice versa */
+  slideT: number;
+  /** The day key (YYYY-MM-DD) being zoomed into or out of */
+  focusDayKey: string;
+  /** The week-side day key (YYYY-MM-DD) we came from or are sliding to */
+  weekDayKey: string;
+  /** Interpolated visual time of the event card */
+  visualStartDate: Date;
+  visualEndDate: Date;
+  /** Whether the single-day side is a conflict (amber 2-col) vs clear (emerald 1-col) */
+  daySideConflict: boolean;
+  /** Existing event keys participating in the conflict split on the single-day side */
+  splitEventKeys: string[];
+  /** Optional overlap badge text for conflict zoom frames */
+  overlapLabel?: string;
+}
+
 export interface VizInput {
   title: string;
   startDate: Date;
@@ -51,6 +72,7 @@ export interface VizInput {
   now?: Date;
   timeAxis?: TimeAxisWindow | null;
   dayTransition?: DayLayoutTransition | null;
+  weekDayZoom?: WeekDayZoomTransition | null;
 }
 
 export interface ConflictAnalysis {
@@ -632,6 +654,95 @@ export function computeDayTransitionFrame(
   };
 }
 
+/**
+ * Staged 7-day Week <-> Single-Day zoom transition frame:
+ * - week-to-day (e.g. Tomorrow -> Today): slides the card into the target day column first,
+ *   then smoothly zooms that column open to fill the single-day timeline.
+ * - day-to-week (e.g. Today -> Tomorrow): zooms the single-day timeline back into its column
+ *   inside the 7-day week grid first, then slides the card horizontally to the target day.
+ */
+export function computeWeekDayZoomFrame(
+  direction: "week-to-day" | "day-to-week",
+  progress: number,
+  focusDayKey: string,
+  weekDayKey: string,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+  daySideConflict: boolean,
+  splitEventKeys: string[],
+  overlapLabel?: string,
+): WeekDayZoomTransition {
+  const p = clamp01(progress);
+  let zoomT: number;
+  let slideT: number;
+  let timeT: number;
+  const sameDayZoom = focusDayKey === weekDayKey;
+
+  if (direction === "week-to-day") {
+    if (sameDayZoom) {
+      slideT = 1;
+      zoomT = easeInOutCubic(p);
+      timeT = easeOutCubic(p);
+    } else {
+      slideT = easeOutCubic(clamp01(p / 0.34));
+      zoomT = easeInOutCubic(clamp01((p - 0.24) / 0.76));
+      timeT = easeOutCubic(p);
+    }
+  } else {
+    if (sameDayZoom) {
+      zoomT = 1 - easeInOutCubic(p);
+      slideT = 0;
+      timeT = easeOutCubic(p);
+    } else {
+      zoomT = 1 - easeInOutCubic(clamp01(p / 0.68));
+      slideT = easeOutCubic(clamp01((p - 0.58) / 0.42));
+      timeT = easeOutCubic(p);
+    }
+  }
+
+  const fromStartHr = fromStart.getHours() + fromStart.getMinutes() / 60;
+  const fromEndHr = fromEnd.getHours() + fromEnd.getMinutes() / 60;
+  const toStartHr = toStart.getHours() + toStart.getMinutes() / 60;
+  const toEndHr = toEnd.getHours() + toEnd.getMinutes() / 60;
+  const interpStartHr = fromStartHr + (toStartHr - fromStartHr) * timeT;
+  const interpEndHr = fromEndHr + (toEndHr - fromEndHr) * timeT;
+
+  const baseDay = parseDateInput(focusDayKey, true);
+  const visualStartDate = new Date(
+    baseDay.getFullYear(),
+    baseDay.getMonth(),
+    baseDay.getDate(),
+    Math.floor(interpStartHr),
+    Math.round((interpStartHr % 1) * 60),
+    0,
+    0,
+  );
+  const visualEndDate = new Date(
+    baseDay.getFullYear(),
+    baseDay.getMonth(),
+    baseDay.getDate(),
+    Math.floor(interpEndHr),
+    Math.round((interpEndHr % 1) * 60),
+    0,
+    0,
+  );
+
+  return {
+    direction,
+    zoomT,
+    slideT,
+    focusDayKey,
+    weekDayKey,
+    visualStartDate,
+    visualEndDate,
+    daySideConflict,
+    splitEventKeys,
+    overlapLabel,
+  };
+}
+
 function renderDayTimelineSvg(
   input: VizInput,
   p: Palette,
@@ -981,7 +1092,7 @@ function renderOvernightSvg(input: VizInput, p: Palette): string {
 
 function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
   const W = 560;
-  const H = 332;
+  const H = 326;
   const badge = formatRelativeBadge(input.startDate, input.endDate, false, now);
   const top = svgTopBar(
     W,
@@ -1030,7 +1141,7 @@ function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
   const axis = computeStableTimeAxis(input.startDate, input.endDate, input.timeAxis, 8);
   const winStart = axis.startHour;
   const winSpan = Math.max(4, axis.endHour - axis.startHour);
-  const rowH = Math.floor((H - gridTop - 12) / winSpan);
+  const rowH = 208 / winSpan;
   const yAt = (hr: number) => gridTop + (hr - winStart) * rowH;
 
   let cols = "";
@@ -1099,6 +1210,327 @@ function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
   `;
 
   return svgWrap(W, H, p, top + cols + hours + ghosts + targetEv);
+}
+
+function renderWeekDayZoomSvg(
+  input: VizInput,
+  p: Palette,
+  now: Date,
+  conflicts: ConflictAnalysis,
+  dayEventCount: number,
+  zoom: WeekDayZoomTransition,
+): string {
+  const W = 560;
+  const H = 326;
+  const zoomT = clamp01(zoom.zoomT);
+
+  const dayAccent = zoom.daySideConflict ? p.amber : p.emerald;
+  const dayAccentSoft = zoom.daySideConflict ? p.amberSoft : p.emeraldSoft;
+  const dayAccentBorder = zoom.daySideConflict ? p.amberBorder : p.emeraldBorder;
+
+  const accent = lerpColor(p.blue, dayAccent, zoomT);
+  const accentSoft = lerpColor(p.blueSoft, dayAccentSoft, zoomT);
+  const accentBorder = lerpColor(p.blueBorder, dayAccentBorder, zoomT);
+
+  const badge =
+    zoom.daySideConflict && zoomT >= 0.5 && zoom.overlapLabel
+      ? zoom.overlapLabel
+      : formatRelativeBadge(input.startDate, input.endDate, false, now);
+
+  const top = svgTopBar(
+    W,
+    p,
+    input.title,
+    formatSubtitle(input.startDate, input.endDate, false, input.calendarTitle),
+    badge,
+    accent,
+    accentSoft,
+    accentBorder,
+  );
+
+  // Anchor the 7-day strip using the week-side date so columns match renderWeekTimedSvg identically.
+  const todayStart = startOfLocalDay(now);
+  const weekDate = parseDateInput(zoom.weekDayKey, true);
+  const sunOfWeek = addDays(weekDate, -weekDate.getDay());
+  const windowOrigin = isSameWeekAsNow(weekDate, now)
+    ? sunOfWeek
+    : diffCalendarDays(todayStart, weekDate) < 0
+      ? addDays(weekDate, -1)
+      : todayStart;
+
+  const todayKey = formatLocalDateOnly(now);
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(windowOrigin, i);
+    const key = formatLocalDateOnly(d);
+    return {
+      date: d,
+      key,
+      dow: DOW_UPPER[d.getDay()],
+      num: d.getDate(),
+      today: key === todayKey,
+      wknd: d.getDay() === 0 || d.getDay() === 6,
+    };
+  });
+
+  const focusColRaw = days.findIndex((d) => d.key === zoom.focusDayKey);
+  const weekColRaw = days.findIndex((d) => d.key === zoom.weekDayKey);
+  const focusCol =
+    focusColRaw >= 0
+      ? focusColRaw
+      : Math.max(
+          0,
+          days.findIndex((d) => d.today),
+        );
+  const weekCol = weekColRaw >= 0 ? weekColRaw : focusCol;
+
+  const activeColFloat =
+    zoom.direction === "week-to-day"
+      ? weekCol + (focusCol - weekCol) * zoom.slideT
+      : focusCol + (weekCol - focusCol) * zoom.slideT;
+
+  const weekLeft = 36;
+  const rightPad = 4;
+  const weekColW = (W - weekLeft - rightPad) / 7;
+  const dayLaneX = 64;
+  const dayLaneW = W - dayLaneX - 8;
+  const gap = 8;
+
+  const focusX = weekLeft + focusCol * weekColW + (dayLaneX - (weekLeft + focusCol * weekColW)) * zoomT;
+  const focusW = weekColW + (dayLaneW - weekColW) * zoomT;
+  const colX = (idx: number) => focusX + (idx - focusCol) * focusW;
+
+  const chartLeft = weekLeft + (56 - weekLeft) * zoomT;
+  const hourLabelX = 28 + (44 - 28) * zoomT;
+  const hdrY = 66 - zoomT * 14;
+  const gridTop = 100 + (70 - 100) * zoomT;
+  const usableH = 208;
+
+  const axis = computeStableTimeAxis(input.startDate, input.endDate, input.timeAxis, 8);
+  const winStart = axis.startHour;
+  const winEnd = axis.endHour;
+  const winSpan = Math.max(4, winEnd - winStart);
+  const rowH = usableH / winSpan;
+  const yAtHr = (hr: number) => gridTop + Math.max(0, Math.min(winSpan, hr - winStart)) * rowH;
+
+  let hours = "";
+  for (let i = 0; i <= winSpan; i++) {
+    const hr = winStart + i;
+    const y = gridTop + i * rowH;
+    const lbl =
+      zoomT >= 0.5
+        ? hr === 0 || hr === 24
+          ? "12 AM"
+          : hr < 12
+            ? `${hr} AM`
+            : hr === 12
+              ? "12 PM"
+              : `${hr - 12} PM`
+        : hr === 0 || hr === 24
+          ? "12a"
+          : hr < 12
+            ? `${hr}a`
+            : hr === 12
+              ? "12p"
+              : `${hr - 12}p`;
+    const fontSize = (9.5 + zoomT).toFixed(1);
+    hours += `<text x="${hourLabelX.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="${fontSize}">${lbl}</text>`;
+    hours += `<line x1="${chartLeft.toFixed(1)}" y1="${y.toFixed(1)}" x2="${W - rightPad}" y2="${y.toFixed(1)}" stroke="${p.gridLineSoft}"/>`;
+  }
+
+  const hdrOpacity = clamp01(1 - zoomT * 1.75);
+  const siblingOpacity = clamp01(1 - zoomT * 1.45);
+  const dayChromeOpacity = clamp01((zoomT - 0.45) / 0.55);
+
+  let cols = "";
+  if (hdrOpacity > 0.01) {
+    const activeHighlightX = focusX + (activeColFloat - focusCol) * focusW;
+    cols += `<rect x="${(activeHighlightX + 2).toFixed(1)}" y="${(hdrY - 4).toFixed(1)}" width="${Math.max(4, focusW - 4).toFixed(1)}" height="${(H - hdrY - 10).toFixed(1)}" rx="8" fill="${p.blueSoft}" fill-opacity="${(0.36 * hdrOpacity).toFixed(3)}"/>`;
+  }
+
+  days.forEach((day, idx) => {
+    const x = colX(idx);
+    const isFocus = idx === focusCol;
+    const colOpacity = isFocus ? hdrOpacity : siblingOpacity;
+    if (colOpacity <= 0.01) return;
+    if (x + focusW < chartLeft - 4 || x > W + 4) return;
+
+    if (!isFocus && day.wknd) {
+      cols += `<rect x="${(x + 2).toFixed(1)}" y="${gridTop.toFixed(1)}" width="${Math.max(4, focusW - 4).toFixed(1)}" height="${(H - gridTop - 14).toFixed(1)}" rx="6" fill="${p.weekendBg}" fill-opacity="${siblingOpacity.toFixed(3)}"/>`;
+    }
+    if (idx > 0 && siblingOpacity > 0.01) {
+      cols += `<line x1="${x.toFixed(1)}" y1="${gridTop.toFixed(1)}" x2="${x.toFixed(1)}" y2="${(gridTop + usableH).toFixed(1)}" stroke="${p.gridLineSoft}" stroke-opacity="${siblingOpacity.toFixed(3)}"/>`;
+    }
+    if (hdrOpacity > 0.01) {
+      const isHighlightCol = Math.abs(idx - activeColFloat) < 0.45;
+      const cx = x + focusW / 2;
+      cols += `<g opacity="${hdrOpacity.toFixed(3)}">`;
+      cols += `<text x="${cx.toFixed(1)}" y="${(hdrY + 8).toFixed(1)}" text-anchor="middle" fill="${isHighlightCol ? p.blue : p.text3}" font-size="9.5" font-weight="650">${day.dow}</text>`;
+      if (isHighlightCol) {
+        cols += `<circle cx="${cx.toFixed(1)}" cy="${(hdrY + 22).toFixed(1)}" r="10" fill="${p.blue}"/>`;
+        cols += `<text x="${cx.toFixed(1)}" y="${(hdrY + 26).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${day.num}</text>`;
+      } else if (day.today) {
+        cols += `<circle cx="${cx.toFixed(1)}" cy="${(hdrY + 22).toFixed(1)}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+        cols += `<text x="${cx.toFixed(1)}" y="${(hdrY + 26).toFixed(1)}" text-anchor="middle" fill="${p.coral}" font-size="11" font-weight="700">${day.num}</text>`;
+      } else {
+        cols += `<text x="${cx.toFixed(1)}" y="${(hdrY + 26).toFixed(1)}" text-anchor="middle" fill="${p.text2}" font-size="11.5" font-weight="550">${day.num}</text>`;
+      }
+      cols += `</g>`;
+    }
+  });
+
+  const evStartHr = zoom.visualStartDate.getHours() + zoom.visualStartDate.getMinutes() / 60;
+  const evEndHr = zoom.visualEndDate.getHours() + zoom.visualEndDate.getMinutes() / 60;
+  const fy = Math.max(gridTop, yAtHr(evStartHr));
+  const fh = Math.max(26, Math.min(gridTop + usableH - fy, (evEndHr - evStartHr) * rowH));
+  const fy2 = fy + fh;
+
+  const activeColX = focusX + (activeColFloat - focusCol) * focusW;
+  const cardInset = 3 * (1 - zoomT);
+  const baseCardX = activeColX + cardInset;
+  const baseCardW = Math.max(20, focusW - cardInset * 2);
+  const splitNewW = Math.max(20, (baseCardW - gap) / 2);
+  const cardW = zoom.daySideConflict ? baseCardW + (splitNewW - baseCardW) * zoomT : baseCardW;
+  const cardX = zoom.daySideConflict ? baseCardX + (baseCardW - cardW) : baseCardX;
+
+  const splitKeys = new Set(zoom.splitEventKeys);
+  let clipDefs = `<clipPath id="wd-chart-clip"><rect x="${chartLeft.toFixed(1)}" y="${(hdrY - 8).toFixed(1)}" width="${(W - rightPad - chartLeft).toFixed(1)}" height="${(H - hdrY + 6).toFixed(1)}"/></clipPath>`;
+  const hatchOpacity = zoom.daySideConflict ? clamp01((zoomT - 0.35) / 0.65) : 0;
+  const newCardOverlaps: Array<{ top: number; bot: number }> = [];
+
+  let ghosts = "";
+  let focusGhostIdx = 0;
+  for (const ev of input.existingEvents) {
+    if (ev.isAllDay) continue;
+    const s = parseDateInput(ev.startDate, false);
+    const e = parseDateInput(ev.endDate, false);
+    const dayIdx = days.findIndex((d) => d.key === formatLocalDateOnly(s));
+    if (dayIdx === -1) continue;
+    const sHr = s.getHours() + s.getMinutes() / 60;
+    const eHr = e.getHours() + e.getMinutes() / 60;
+    if (eHr <= winStart || sHr >= winEnd) continue;
+
+    const isFocusDay = dayIdx === focusCol;
+    const opacity = isFocusDay ? 1 : siblingOpacity;
+    if (opacity <= 0.01) continue;
+
+    const y1 = Math.max(gridTop, yAtHr(sHr));
+    const rawH = Math.min(gridTop + usableH, yAtHr(eHr)) - y1;
+    const h = Math.max(isFocusDay ? 24 : 16, Math.min(gridTop + usableH - y1, rawH));
+
+    const inset = isFocusDay ? 4 * (1 - zoomT) : 4;
+    const key = getExistingEventKey(ev);
+    const isSplit = isFocusDay && zoom.daySideConflict && splitKeys.has(key);
+    const baseColX = colX(dayIdx) + inset;
+    const baseColW = Math.max(12, focusW - inset * 2);
+    const splitExW = Math.max(12, (baseColW - gap) / 2);
+    const gx = baseColX;
+    const gw = isSplit ? baseColW + (splitExW - baseColW) * zoomT : baseColW;
+
+    if (gx + gw < chartLeft - 4 || gx > W + 4) continue;
+
+    let hatchRect = "";
+    if (isSplit && hatchOpacity > 0.01) {
+      const ovTop = Math.max(y1, fy);
+      const ovBot = Math.min(y1 + h, fy2);
+      if (ovBot > ovTop + 1) {
+        const cid = `wd-clip-ex-${focusGhostIdx++}`;
+        clipDefs += `<clipPath id="${cid}"><rect x="${gx.toFixed(1)}" y="${y1.toFixed(1)}" width="${gw.toFixed(1)}" height="${h.toFixed(1)}" rx="8"/></clipPath>`;
+        hatchRect = `<rect x="${gx.toFixed(1)}" y="${ovTop.toFixed(1)}" width="${gw.toFixed(1)}" height="${(ovBot - ovTop).toFixed(1)}" fill="url(#cf-hatch)" fill-opacity="${hatchOpacity.toFixed(2)}" clip-path="url(#${cid})"/>`;
+        newCardOverlaps.push({ top: ovTop, bot: ovBot });
+      }
+    }
+
+    const rxVal = (5 + 3 * zoomT).toFixed(1);
+    ghosts += `<g opacity="${opacity.toFixed(3)}">`;
+    ghosts += `<rect x="${gx.toFixed(1)}" y="${y1.toFixed(1)}" width="${gw.toFixed(1)}" height="${h.toFixed(1)}" rx="${rxVal}" fill="${p.ghostBg}"/>`;
+    ghosts += hatchRect;
+    ghosts += `<rect x="${gx.toFixed(1)}" y="${y1.toFixed(1)}" width="${gw.toFixed(1)}" height="${h.toFixed(1)}" rx="${rxVal}" fill="none" stroke="${p.ghostBorder}" stroke-width="${(1 + 0.2 * zoomT).toFixed(1)}"/>`;
+
+    if (gw >= 130) {
+      const exTime = `${formatCompactTime(s)}–${formatCompactTime(e)}`;
+      const budget = Math.max(8, Math.floor((gw - 34) / 7.2 - exTime.length * 0.9));
+      ghosts += `<circle cx="${(gx + 13).toFixed(1)}" cy="${(y1 + h / 2).toFixed(1)}" r="3.5" fill="${p.text3}"/>`;
+      ghosts += `<text x="${(gx + 23).toFixed(1)}" y="${(y1 + h / 2 + 4).toFixed(1)}" fill="${p.text2}" font-size="11.2" font-weight="600">${escapeXml(truncateVisual(ev.title, budget))}</text>`;
+      ghosts += `<text x="${(gx + gw - 10).toFixed(1)}" y="${(y1 + h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="9.8">${exTime}</text>`;
+    } else if (h >= 18) {
+      ghosts += `<text x="${(gx + 5).toFixed(1)}" y="${(y1 + 12).toFixed(1)}" fill="${p.ghostText}" font-size="8.8">${escapeXml(truncate(ev.title, 8))}</text>`;
+    }
+    ghosts += `</g>`;
+  }
+
+  let newHatchRects = "";
+  if (newCardOverlaps.length > 0 && hatchOpacity > 0.01) {
+    clipDefs += `<clipPath id="wd-clip-new"><rect x="${cardX.toFixed(1)}" y="${fy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${fh.toFixed(1)}" rx="8"/></clipPath>`;
+    newHatchRects = newCardOverlaps
+      .map(
+        (ov) =>
+          `<rect x="${cardX.toFixed(1)}" y="${ov.top.toFixed(1)}" width="${cardW.toFixed(1)}" height="${(ov.bot - ov.top).toFixed(1)}" fill="url(#cf-hatch)" fill-opacity="${hatchOpacity.toFixed(2)}" clip-path="url(#wd-clip-new)"/>`,
+      )
+      .join("");
+  }
+
+  const cardFillT = clamp01(zoomT * 1.45);
+  const cardFill = lerpColor(p.blue, dayAccentSoft, cardFillT);
+  const cardStroke = lerpColor(p.blue, dayAccentBorder, cardFillT);
+  const cardRx = (6 + 2 * zoomT).toFixed(1);
+  const newTime = `${formatCompactTime(input.startDate)}–${formatCompactTime(input.endDate)}`;
+  const durLabel = formatDurationLabel(input.startDate, input.endDate, false);
+  const newTimeCompact = cardW >= 360 ? `${newTime} · ${durLabel}` : newTime;
+
+  let targetEv = `
+    <rect x="${cardX.toFixed(1)}" y="${fy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${fh.toFixed(1)}" rx="${cardRx}" fill="${cardFill}"/>
+    ${newHatchRects}
+    <rect x="${cardX.toFixed(1)}" y="${fy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${fh.toFixed(1)}" rx="${cardRx}" fill="none" stroke="${cardStroke}" stroke-width="${(0.5 + 1.0 * zoomT).toFixed(1)}"/>
+  `;
+  if (zoomT >= 0.55 && cardW >= 140) {
+    const budget = Math.max(8, Math.floor((cardW - 34) / 7.2 - newTimeCompact.length * 0.9));
+    targetEv += `
+      <circle cx="${(cardX + 13).toFixed(1)}" cy="${(fy + fh / 2).toFixed(1)}" r="3.5" fill="${dayAccent}"/>
+      <text x="${(cardX + 23).toFixed(1)}" y="${(fy + fh / 2 + 4).toFixed(1)}" fill="${p.text}" font-size="11.2" font-weight="650">${escapeXml(truncateVisual(input.title, budget))}</text>
+      <text x="${(cardX + cardW - 10).toFixed(1)}" y="${(fy + fh / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${dayAccent}" font-size="9.8" font-weight="600">${newTimeCompact}</text>
+    `;
+  } else {
+    targetEv += `
+      <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 13).toFixed(1)}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, Math.max(8, Math.floor(cardW / 8))))}</text>
+      <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 24).toFixed(1)}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(input.startDate)}</text>
+    `;
+  }
+
+  let dayChrome = "";
+  if (dayChromeOpacity > 0.01) {
+    const nowHr = now.getHours() + now.getMinutes() / 60;
+    let nowLine = "";
+    if (zoom.focusDayKey === todayKey && nowHr >= winStart && nowHr <= winEnd) {
+      const yNow = yAtHr(nowHr);
+      const nowLbl = `NOW ${formatCompactTime(now)}`;
+      nowLine = `
+        <line x1="56" y1="${yNow.toFixed(1)}" x2="${W - 4}" y2="${yNow.toFixed(1)}" stroke="${p.coral}" stroke-width="1.5"/>
+        <circle cx="56" cy="${yNow.toFixed(1)}" r="3.5" fill="${p.coral}"/>
+        <rect x="${W - 76}" y="${(yNow - 9).toFixed(1)}" width="72" height="18" rx="9" fill="${p.coral}"/>
+        <text x="${W - 40}" y="${(yNow + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(nowLbl)}</text>
+      `;
+    }
+    const footText = zoom.daySideConflict
+      ? conflicts.nextFreeStart
+        ? `Next free slot: ${formatShortTime(conflicts.nextFreeStart)} (press ⌘S to snap · ⌥↑/↓ ±30m)`
+        : "Press ⌥↑ / ⌥↓ to shift ±30m · ⌥←/→ ±1d · ↵ save anyway"
+      : dayEventCount === 0
+        ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+        : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save";
+    dayChrome = `
+      <g opacity="${dayChromeOpacity.toFixed(3)}">
+        ${nowLine}
+        <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+        <circle cx="18" cy="${H - 19}" r="3.5" fill="${dayAccent}"/>
+        <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+      </g>
+    `;
+  }
+
+  const defs = `<defs><pattern id="cf-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="${p.amber}" stroke-width="2" stroke-opacity="0.22"/></pattern>${clipDefs}</defs>`;
+  const clippedChart = `<g clip-path="url(#wd-chart-clip)">${cols}${ghosts}${targetEv}</g>`;
+
+  return svgWrap(W, H, p, defs + top + hours + clippedChart + dayChrome);
 }
 
 function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
@@ -1655,7 +2087,9 @@ export function renderEventVisualization(input: VizInput): VizResult {
   if (!input.isAllDay && conflicts.overlappingTimed.length > 0) {
     kind = "conflict";
     label = "Conflict Warning";
-    svg = renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+    svg = input.weekDayZoom
+      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+      : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
   } else if (input.sourceTimezone && !input.isAllDay) {
     kind = "timezone";
     label = "Timezone Conversion";
@@ -1679,11 +2113,15 @@ export function renderEventVisualization(input: VizInput): VizResult {
   } else if (deltaDays === 0 && !input.isAllDay) {
     kind = "same-day";
     label = "Today Timeline";
-    svg = renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+    svg = input.weekDayZoom
+      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+      : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
   } else if ((isSameWeekAsNow(input.startDate, now) || (deltaDays >= -2 && deltaDays <= 6)) && !input.isAllDay) {
     kind = "week-timed";
     label = "7-Day Week View";
-    svg = renderWeekTimedSvg(input, p, now);
+    svg = input.weekDayZoom
+      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+      : renderWeekTimedSvg(input, p, now);
   } else if ((isSameWeekAsNow(input.startDate, now) || (deltaDays >= -2 && deltaDays <= 6)) && input.isAllDay) {
     kind = "week-allday";
     label = "7-Day Strip";

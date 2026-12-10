@@ -12,6 +12,7 @@ import {
 import {
   computeDayTransitionFrame,
   computeStableTimeAxis,
+  computeWeekDayZoomFrame,
   detectConflicts,
   renderEventVisualization,
 } from "../dist-test/viz.js";
@@ -583,4 +584,111 @@ test("single-day conflict <-> clear transition shares geometry and stages slide/
   assert.equal(enterEnd.colorT, 1);
   assert.equal(enterEnd.hatchOpacity, 1);
   assert.equal(enterEnd.visualStartDate.getTime(), fromStart.getTime());
+});
+
+test("week <-> today zoom transition shares viewBox and stages slide/zoom cleanly", () => {
+  const now = new Date(2026, 11, 10, 12, 30, 0);
+  const tomorrowStart = new Date(2026, 11, 11, 14, 0, 0);
+  const tomorrowEnd = new Date(2026, 11, 11, 15, 0, 0);
+  const todayStart = new Date(2026, 11, 10, 14, 0, 0);
+  const todayEnd = new Date(2026, 11, 10, 15, 0, 0);
+
+  const weekViz = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: tomorrowStart,
+    endDate: tomorrowEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+  });
+  const dayViz = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: todayStart,
+    endDate: todayEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+  });
+
+  // Both views share the exact same 560x326 canvas
+  assert.ok(weekViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(dayViz.svg.includes('viewBox="0 0 560 326"'));
+
+  // week-to-day: slides horizontally into today's column first, then zooms open
+  const earlyIn = computeWeekDayZoomFrame(
+    "week-to-day",
+    0.2,
+    "2026-12-10",
+    "2026-12-11",
+    tomorrowStart,
+    tomorrowEnd,
+    todayStart,
+    todayEnd,
+    false,
+    [],
+  );
+  assert.ok(earlyIn.slideT > 0.5);
+  assert.equal(earlyIn.zoomT, 0);
+
+  const midIn = computeWeekDayZoomFrame(
+    "week-to-day",
+    0.6,
+    "2026-12-10",
+    "2026-12-11",
+    tomorrowStart,
+    tomorrowEnd,
+    todayStart,
+    todayEnd,
+    false,
+    [],
+  );
+  assert.equal(midIn.slideT, 1);
+  assert.ok(midIn.zoomT > 0.2 && midIn.zoomT < 0.8);
+
+  const midSvg = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: todayStart,
+    endDate: todayEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+    weekDayZoom: midIn,
+  });
+  assert.equal(midSvg.kind, "same-day");
+  assert.ok(midSvg.svg.includes('id="wd-chart-clip"'));
+  assert.ok(!midSvg.svg.includes("NaN"));
+
+  // day-to-week: zooms back out into today's column first, then slides to tomorrow
+  const earlyOut = computeWeekDayZoomFrame(
+    "day-to-week",
+    0.35,
+    "2026-12-10",
+    "2026-12-11",
+    todayStart,
+    todayEnd,
+    tomorrowStart,
+    tomorrowEnd,
+    false,
+    [],
+  );
+  assert.ok(earlyOut.zoomT > 0.1 && earlyOut.zoomT < 0.9);
+  assert.equal(earlyOut.slideT, 0);
+
+  const lateOut = computeWeekDayZoomFrame(
+    "day-to-week",
+    0.85,
+    "2026-12-10",
+    "2026-12-11",
+    todayStart,
+    todayEnd,
+    tomorrowStart,
+    tomorrowEnd,
+    false,
+    [],
+  );
+  assert.equal(lateOut.zoomT, 0);
+  assert.ok(lateOut.slideT > 0.5);
 });
