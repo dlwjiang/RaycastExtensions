@@ -1,0 +1,2455 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-speed="normal">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BYOK Calendar — Spatial Morphing Confirmation Prototype</title>
+  <style>
+    :root {
+      --dur: 420ms;
+      --dur-fast: 240ms;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+      --page-bg: #0b0c0f;
+      --page-surface: #14161b;
+      --page-border: rgba(255, 255, 255, 0.08);
+      --page-border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f4f5f7;
+      --text-2: #9ca3af;
+      --text-3: #687082;
+      --pill: rgba(255, 255, 255, 0.06);
+
+      /* Raycast Window */
+      --rc-bg: #1a1b20;
+      --rc-canvas: #15161b;
+      --rc-surface: #1e2027;
+      --rc-surface-2: #262933;
+      --rc-rail: #17181d;
+      --rc-footer: #141519;
+      --rc-border: rgba(255, 255, 255, 0.09);
+      --rc-grid: rgba(255, 255, 255, 0.07);
+      --rc-grid-soft: rgba(255, 255, 255, 0.04);
+      --rc-shadow: 0 28px 80px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.09);
+      --kbd-bg: rgba(255, 255, 255, 0.08);
+      --kbd-border: rgba(255, 255, 255, 0.13);
+
+      /* Accent colors */
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.18);
+      --accent-border: rgba(96, 165, 250, 0.52);
+      --coral: #ff6363;
+      --coral-soft: rgba(255, 99, 99, 0.16);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.17);
+      --amber-border: rgba(251, 191, 36, 0.50);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.16);
+      --purple: #c084fc;
+      --purple-soft: rgba(192, 132, 252, 0.18);
+      --ghost-bg: rgba(255, 255, 255, 0.055);
+      --ghost-border: rgba(255, 255, 255, 0.10);
+      --ghost-text: #8c95a7;
+    }
+
+    html[data-theme="light"] {
+      --page-bg: #f1f3f6;
+      --page-surface: #ffffff;
+      --page-border: rgba(15, 23, 42, 0.08);
+      --page-border-strong: rgba(15, 23, 42, 0.16);
+      --text: #111827;
+      --text-2: #4b5563;
+      --text-3: #6b7280;
+      --pill: rgba(15, 23, 42, 0.05);
+
+      --rc-bg: #f8f9fb;
+      --rc-canvas: #ffffff;
+      --rc-surface: #f3f4f7;
+      --rc-surface-2: #e9ecf2;
+      --rc-rail: #f3f4f6;
+      --rc-footer: #eff1f5;
+      --rc-border: rgba(15, 23, 42, 0.09);
+      --rc-grid: rgba(15, 23, 42, 0.08);
+      --rc-grid-soft: rgba(15, 23, 42, 0.045);
+      --rc-shadow: 0 24px 64px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.09);
+      --kbd-bg: rgba(15, 23, 42, 0.06);
+      --kbd-border: rgba(15, 23, 42, 0.11);
+
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.13);
+      --accent-border: rgba(37, 99, 235, 0.42);
+      --coral: #e5484d;
+      --coral-soft: rgba(229, 72, 77, 0.12);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.14);
+      --amber-border: rgba(217, 119, 6, 0.45);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.13);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.13);
+      --ghost-bg: rgba(15, 23, 42, 0.05);
+      --ghost-border: rgba(15, 23, 42, 0.10);
+      --ghost-text: #6b7280;
+    }
+
+    html[data-speed="slow"] {
+      --dur: 1150ms;
+      --dur-fast: 650ms;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", sans-serif;
+      background: var(--page-bg);
+      color: var(--text);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      padding: 28px 24px 80px;
+    }
+
+    .page {
+      max-width: 1020px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+    }
+
+    h1 {
+      font-size: 24px;
+      font-weight: 680;
+      letter-spacing: -0.025em;
+      margin-bottom: 4px;
+    }
+
+    header p {
+      font-size: 13.5px;
+      color: var(--text-2);
+      max-width: 660px;
+    }
+
+    .top-toggles {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--page-border);
+      background: var(--page-surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 550;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover { border-color: var(--page-border-strong); }
+    .btn.active {
+      background: var(--text);
+      color: var(--page-bg);
+      border-color: transparent;
+    }
+
+    /* Demo Choreography Bar */
+    .demo-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 14px;
+      background: var(--page-surface);
+      border: 1px solid var(--page-border);
+      border-radius: 14px;
+    }
+
+    .demo-label {
+      font-size: 11px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-3);
+      margin-right: 4px;
+    }
+
+    .demo-chip {
+      appearance: none;
+      border: 1px solid var(--page-border);
+      background: var(--pill);
+      color: var(--text-2);
+      font-size: 12px;
+      font-weight: 540;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .demo-chip:hover {
+      color: var(--text);
+      border-color: var(--page-border-strong);
+    }
+
+    .demo-chip.playing {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* =====================================================================
+       RAYCAST INTERACTIVE WINDOW
+       ===================================================================== */
+    .rc-window {
+      background: var(--rc-bg);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: var(--rc-shadow);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+    }
+
+    .rc-topbar {
+      height: 40px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--rc-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .rc-top-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .scale-pills {
+      display: inline-flex;
+      background: var(--rc-surface);
+      border: 1px solid var(--rc-border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .scale-pill {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-3);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .scale-pill:hover { color: var(--text); }
+    .scale-pill.active {
+      background: var(--rc-surface-2);
+      color: var(--text);
+    }
+
+    .morph-badge {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      color: var(--text-3);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rc-main {
+      display: flex;
+      min-height: 520px;
+    }
+
+    @media (max-width: 820px) {
+      .rc-main { flex-direction: column; }
+    }
+
+    /* Left Interactive Morph Stage — Full-Bleed Edge-to-Edge (No Nested Card) */
+    .stage-col {
+      flex: 1;
+      padding: 0;
+      background: var(--rc-canvas);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .viz-canvas {
+      background: transparent;
+      border: none;
+      border-radius: 0;
+      padding: 16px 20px 16px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Event Header Inside Viz (In-Place Editable!) */
+    .viz-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rc-grid);
+      z-index: 5;
+    }
+
+    .viz-title-wrap {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .cal-dot-btn {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      border: none;
+      margin-top: 6px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 0.15s ease;
+    }
+
+    .cal-dot-btn:hover { transform: scale(1.25); }
+
+    .title-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .editable-title {
+      font-size: 16px;
+      font-weight: 660;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 1px 5px;
+      margin-left: -5px;
+      outline: none;
+      width: 100%;
+      font-family: inherit;
+      transition: border-color 0.15s ease, background 0.15s ease;
+      cursor: text;
+    }
+
+    .editable-title:hover {
+      background: var(--pill);
+    }
+
+    .editable-title:focus {
+      background: var(--rc-surface);
+      border-color: var(--accent-border);
+    }
+
+    .viz-sub {
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .status-pill {
+      font-size: 11px;
+      font-weight: 640;
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent);
+      transition: all var(--dur-fast) var(--ease);
+    }
+
+    .status-pill.conflict {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
+    .status-pill.allday {
+      background: var(--coral-soft);
+      border-color: rgba(255, 99, 99, 0.45);
+      color: var(--coral);
+    }
+
+    .status-pill.range {
+      background: var(--purple-soft);
+      border-color: rgba(192, 132, 252, 0.48);
+      color: var(--purple);
+    }
+
+    /* Year Horizon Strip (smoothly unfolds from height 0 -> 44px!) */
+    .year-horizon {
+      overflow: hidden;
+      height: 0;
+      opacity: 0;
+      margin-top: 0;
+      transition: height var(--dur) var(--ease), opacity var(--dur-fast) ease, margin-top var(--dur) var(--ease);
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 4px;
+    }
+
+    .year-horizon.open {
+      height: 42px;
+      opacity: 1;
+      margin-top: 10px;
+    }
+
+    .yr-month {
+      border-radius: 7px;
+      border: 1px solid var(--rc-border);
+      background: var(--rc-surface);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-size: 9.5px;
+      font-weight: 650;
+      color: var(--text-2);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .yr-month:hover { border-color: var(--page-border-strong); color: var(--text); }
+    .yr-month.now { border-color: var(--coral); color: var(--coral); background: var(--coral-soft); }
+    .yr-month.between { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+    .yr-month.target { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .yr-month small { font-size: 7.5px; opacity: 0.78; font-weight: 500; }
+
+    /* Subheader row: Month label + DOW headers */
+    .cal-subheader {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 10px;
+      margin-bottom: 6px;
+      height: 22px;
+    }
+
+    .month-heading {
+      font-size: 13px;
+      font-weight: 660;
+      color: var(--text);
+      transition: opacity 0.2s ease;
+    }
+
+    .cal-hint {
+      font-size: 11px;
+      color: var(--text-3);
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    }
+
+    /* =====================================================================
+       PERSISTENT SHARED-ELEMENT MORPH CANVAS
+       ===================================================================== */
+    .morph-viewport {
+      position: relative;
+      flex: 1;
+      min-height: 368px;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .primary-pane {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      transition: width var(--dur) var(--ease), transform var(--dur) var(--ease);
+    }
+
+    .morph-viewport.split-cross .primary-pane {
+      width: 47.5%;
+    }
+
+    .secondary-pane {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 47.5%;
+      height: 100%;
+      opacity: 0;
+      transform: translateX(36px) scale(0.96);
+      pointer-events: none;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+    }
+
+    .morph-viewport.split-cross .secondary-pane {
+      opacity: 1;
+      transform: translateX(0) scale(1);
+      pointer-events: auto;
+    }
+
+    .cross-arrow {
+      position: absolute;
+      left: 50%;
+      top: 52%;
+      transform: translate(-50%, -50%) scale(0.7);
+      opacity: 0;
+      color: var(--coral);
+      font-size: 14px;
+      font-weight: 700;
+      pointer-events: none;
+      transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .cross-arrow small {
+      font-size: 8.5px;
+      font-family: ui-monospace, Menlo, monospace;
+      color: var(--text-3);
+    }
+
+    .morph-viewport.split-cross .cross-arrow {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+
+    /* DOW Header Row */
+    .dow-row {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 20px;
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      transition: opacity var(--dur-fast) ease, left var(--dur) var(--ease);
+    }
+
+    .dow-row.with-gutter {
+      left: 42px;
+    }
+
+    .dow-cell {
+      text-align: center;
+      font-size: 9.5px;
+      font-weight: 660;
+      color: var(--text-3);
+      letter-spacing: 0.04em;
+    }
+
+    .dow-cell.active-col {
+      color: var(--accent);
+    }
+
+    /* Time Axis Gutter (fades in for Week Timed & Day views, pixel-aligned with .cell-events) */
+    .time-gutter {
+      position: absolute;
+      top: 50px;
+      left: 0;
+      width: 38px;
+      bottom: 10px;
+      opacity: 0;
+      transform: translateX(-10px);
+      pointer-events: none;
+      transition: opacity var(--dur-fast) ease, transform var(--dur) var(--ease);
+    }
+
+    .time-gutter.visible {
+      opacity: 1;
+      transform: translateX(0);
+    }
+
+    .time-tick-lbl {
+      position: absolute;
+      right: 4px;
+      font-size: 9px;
+      color: var(--text-3);
+      transform: translateY(-50%);
+      font-family: ui-monospace, Menlo, monospace;
+    }
+
+    /* Horizontal hour lines behind week/day grid */
+    .hour-lines-layer {
+      position: absolute;
+      top: 50px;
+      left: 42px;
+      right: 0;
+      bottom: 10px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) ease;
+    }
+
+    .hour-lines-layer.visible {
+      opacity: 1;
+    }
+
+    .hour-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 1px;
+      background: var(--rc-grid-soft);
+    }
+
+    /* NOW Line (Day view on Today) */
+    .now-line {
+      position: absolute;
+      left: 42px;
+      right: 0;
+      height: 1.5px;
+      background: var(--coral);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 12;
+      transition: opacity var(--dur-fast) ease, top var(--dur) var(--ease);
+    }
+
+    .now-line.visible { opacity: 1; }
+
+    .now-tag {
+      position: absolute;
+      right: 0;
+      top: -9px;
+      background: var(--coral);
+      color: #fff;
+      font-size: 8.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+
+    /* Persistent Day Cells Layer */
+    .cells-layer {
+      position: absolute;
+      top: 24px;
+      left: 0;
+      right: 0;
+      bottom: 4px;
+      transition: left var(--dur) var(--ease);
+    }
+
+    .cells-layer.with-gutter {
+      left: 42px;
+    }
+
+    .day-cell {
+      position: absolute;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      overflow: hidden;
+      transition:
+        left var(--dur) var(--ease),
+        top var(--dur) var(--ease),
+        width var(--dur) var(--ease),
+        height var(--dur) var(--ease),
+        opacity var(--dur) var(--ease),
+        background-color var(--dur-fast) ease,
+        border-color var(--dur-fast) ease,
+        border-radius var(--dur) var(--ease);
+    }
+
+    .day-cell:hover {
+      background: var(--pill);
+    }
+
+    .day-cell.out-month .day-num {
+      opacity: 0.28;
+    }
+
+    .day-cell.is-today {
+      border-color: rgba(255, 99, 99, 0.45);
+      background: var(--coral-soft);
+    }
+
+    .day-cell.is-today .day-num {
+      color: var(--coral);
+      font-weight: 700;
+    }
+
+    .day-cell.in-range {
+      background: var(--purple-soft);
+      border-color: rgba(192, 132, 252, 0.36);
+    }
+
+    .day-cell.is-selected {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+
+    .day-cell.is-selected.range-end {
+      background: var(--purple);
+      border-color: var(--purple);
+    }
+
+    .day-cell.is-selected.range-end .day-num {
+      color: #ffffff;
+    }
+
+    .day-cell.mode-month.is-selected:not(.in-range) {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .day-cell.mode-month.is-selected:not(.in-range) .day-num {
+      color: #ffffff;
+      font-weight: 700;
+    }
+
+    .day-cell.mode-week-allday {
+      background: var(--rc-surface);
+      border-color: var(--rc-border);
+    }
+
+    .day-cell.mode-week-allday.is-selected {
+      background: var(--coral-soft);
+      border-color: rgba(255, 99, 99, 0.55);
+    }
+
+    .day-cell.mode-week-timed,
+    .day-cell.mode-day {
+      border-color: var(--rc-grid-soft);
+      border-radius: 9px;
+    }
+
+    .day-cell.mode-week-timed.is-selected,
+    .day-cell.mode-day.is-selected {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+
+    .day-num {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      font-size: 12.5px;
+      font-weight: 560;
+      color: var(--text);
+      pointer-events: none;
+      transition:
+        top var(--dur) var(--ease),
+        left var(--dur) var(--ease),
+        transform var(--dur) var(--ease),
+        font-size var(--dur) var(--ease),
+        color var(--dur-fast) ease;
+    }
+
+    .day-cell.mode-week-timed .day-num {
+      top: 12px;
+      font-size: 11px;
+      font-weight: 660;
+    }
+
+    .day-cell.mode-day .day-num {
+      top: 13px;
+      left: 14px;
+      transform: translate(0, -50%);
+      font-size: 11.5px;
+      font-weight: 660;
+    }
+
+    .day-cell.mode-week-allday .day-num {
+      top: 38%;
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .day-sub {
+      position: absolute;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      font-size: 8.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      opacity: 0;
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) ease;
+    }
+
+    .day-cell.mode-week-allday.is-selected .day-sub {
+      opacity: 1;
+      background: var(--coral);
+      color: #fff;
+      padding: 2px 7px;
+      border-radius: 999px;
+    }
+
+    .day-cell.mode-week-allday.is-today:not(.is-selected) .day-sub {
+      opacity: 1;
+      color: var(--coral);
+    }
+
+    /* Busy indicator dots in Month & Week All-Day */
+    .busy-dots {
+      position: absolute;
+      left: 50%;
+      bottom: 4px;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 3px;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) ease;
+    }
+
+    .busy-dot {
+      width: 3.5px;
+      height: 3.5px;
+      border-radius: 50%;
+      background: var(--text-3);
+      opacity: 0.7;
+    }
+
+    .day-cell.mode-week-timed .busy-dots,
+    .day-cell.mode-day .busy-dots {
+      opacity: 0;
+    }
+
+    /* Event blocks inside Week Timed & Day cells */
+    .cell-events {
+      position: absolute;
+      top: 24px;
+      left: 3px;
+      right: 3px;
+      bottom: 3px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) ease;
+    }
+
+    .day-cell.mode-week-timed .cell-events,
+    .day-cell.mode-day .cell-events {
+      opacity: 1;
+    }
+
+    .ghost-ev {
+      position: absolute;
+      left: 2px;
+      right: 2px;
+      border-radius: 6px;
+      background: var(--ghost-bg);
+      border: 1px solid var(--ghost-border);
+      padding: 2px 6px;
+      font-size: 9px;
+      color: var(--ghost-text);
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      transition: all var(--dur) var(--ease);
+    }
+
+    .ghost-ev.split-left {
+      right: 51%;
+    }
+
+    .active-ev {
+      position: absolute;
+      left: 2px;
+      right: 2px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #ffffff;
+      padding: 4px 7px;
+      font-size: 10px;
+      font-weight: 660;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+      overflow: hidden;
+      opacity: 0;
+      pointer-events: none;
+      transition:
+        top var(--dur-fast) var(--ease),
+        height var(--dur-fast) var(--ease),
+        left var(--dur-fast) var(--ease),
+        right var(--dur-fast) var(--ease),
+        opacity var(--dur-fast) ease,
+        background var(--dur-fast) ease;
+      z-index: 4;
+    }
+
+    .active-ev.visible {
+      opacity: 1;
+    }
+
+    .ghost-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .active-ev.split-right {
+      left: 51%;
+      background: var(--amber-soft);
+      border: 1.5px solid var(--amber-border);
+      color: var(--text);
+    }
+
+    .active-ev small {
+      display: block;
+      font-size: 8.5px;
+      font-weight: 500;
+      opacity: 0.88;
+    }
+
+    .conflict-hatch {
+      position: absolute;
+      left: 0;
+      right: 0;
+      border-radius: 4px;
+      background: repeating-linear-gradient(
+        -45deg,
+        rgba(251, 191, 36, 0.28),
+        rgba(251, 191, 36, 0.28) 4px,
+        transparent 4px,
+        transparent 8px
+      );
+      pointer-events: none;
+      z-index: 6;
+      opacity: 0;
+      transition: opacity var(--dur-fast) ease, top var(--dur) var(--ease), height var(--dur) var(--ease);
+    }
+
+    .conflict-hatch.visible { opacity: 1; }
+
+    /* Secondary Month (Cross-Month Jan 2027) */
+    .mini-cal {
+      height: 100%;
+      background: var(--rc-surface);
+      border: 1px solid var(--rc-border);
+      border-radius: 12px;
+      padding: 10px 10px 8px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .mini-cal-title {
+      font-size: 12px;
+      font-weight: 660;
+      margin-bottom: 6px;
+    }
+
+    .mini-dow {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      text-align: center;
+      font-size: 8.5px;
+      font-weight: 650;
+      color: var(--text-3);
+      margin-bottom: 4px;
+    }
+
+    .mini-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 3px;
+    }
+
+    .mini-day {
+      border-radius: 7px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10.5px;
+      color: var(--text-2);
+      cursor: pointer;
+    }
+
+    .mini-day.out { opacity: 0.22; }
+    .mini-day.in-span { background: var(--coral-soft); color: var(--text); font-weight: 650; }
+    .mini-day.end-span { background: var(--coral); color: #fff; font-weight: 700; }
+
+    /* Right Metadata & Clickable Quick Adjust Rail */
+    .rc-rail {
+      width: 248px;
+      flex-shrink: 0;
+      background: var(--rc-rail);
+      border-left: 1px solid var(--rc-border);
+      padding: 16px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .rc-rail {
+        width: 100%;
+        border-left: none;
+        border-top: 1px solid var(--rc-border);
+      }
+    }
+
+    .rail-block {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .rail-label {
+      font-size: 10.5px;
+      font-weight: 560;
+      color: var(--text-3);
+    }
+
+    .rail-value {
+      font-size: 12.5px;
+      font-weight: 560;
+      color: var(--text);
+    }
+
+    .rail-sep {
+      height: 1px;
+      background: var(--rc-border);
+    }
+
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tag-btn {
+      appearance: none;
+      border: 1px solid var(--rc-border);
+      background: var(--rc-surface-2);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 560;
+      padding: 4px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s ease;
+    }
+
+    .tag-btn:hover {
+      border-color: var(--page-border-strong);
+      transform: translateY(-0.5px);
+    }
+
+    .tag-btn.green {
+      background: var(--emerald-soft);
+      border-color: rgba(52, 211, 153, 0.45);
+      color: var(--emerald);
+    }
+
+    .tag-btn.amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
+    .tag-btn.blue {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    /* Raycast Footer Bar */
+    .rc-footer {
+      height: 40px;
+      padding: 0 14px;
+      background: var(--rc-footer);
+      border-top: 1px solid var(--rc-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-2);
+    }
+
+    .footer-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .app-icon-mini {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      background: linear-gradient(180deg, #ff5b5b 0 34%, #fafafa 34% 100%);
+      display: inline-flex;
+      align-items: flex-end;
+      justify-content: center;
+      color: #181a20;
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 11px;
+    }
+
+    .footer-keys {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .kbd {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--kbd-bg);
+      border: 1px solid var(--kbd-border);
+      color: var(--text-2);
+      transition: all 0.14s ease;
+    }
+
+    .mod-pill {
+      appearance: none;
+      border: 1px solid var(--rc-border);
+      background: var(--rc-surface);
+      color: var(--text-2);
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 10.5px;
+      font-weight: 620;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s ease;
+    }
+
+    .mod-pill:hover {
+      border-color: var(--page-border-strong);
+      color: var(--text);
+    }
+
+    .mod-pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .footer-keys.mod-active .kbd-mod {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .save-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Key Cheat Sheet & Architecture Cards */
+    .notes-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 820px) {
+      .notes-grid { grid-template-columns: 1fr; }
+    }
+
+    .note-card {
+      background: var(--page-surface);
+      border: 1px solid var(--page-border);
+      border-radius: 14px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .note-card h3 {
+      font-size: 13.5px;
+      font-weight: 650;
+    }
+
+    .note-card p {
+      font-size: 12.2px;
+      color: var(--text-2);
+    }
+
+    .toast-hud {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: var(--rc-surface-2);
+      border: 1px solid var(--page-border-strong);
+      color: var(--text);
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 560;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.22s var(--ease);
+      z-index: 50;
+    }
+
+    .toast-hud.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header>
+      <div>
+        <h1>Spatial Morphing Calendar Prototype</h1>
+        <p>
+          Full-bleed canvas with <strong>Small</strong> vs. <strong>Big (<span class="mod-sym">⌘</span>)</strong> arrows: on Day/Week, plain <strong>↑/↓</strong> glides time ±30m and <strong>←/→</strong> morphs Day ↔ Week showing adjacent days. Hold <strong><span class="mod-sym">⌘</span></strong> (or toggle <strong>Big Jump</strong>) to roam the calendar grid day/week/month-by-month.
+        </p>
+      </div>
+      <div class="top-toggles">
+        <button class="btn" id="btn-slow">0.35× Slow-Mo</button>
+        <button class="btn" id="btn-theme">Light Mode</button>
+      </div>
+    </header>
+
+    <div class="demo-bar">
+      <span class="demo-label">Try Morphs</span>
+      <button class="demo-chip" data-demo="day-time-week"><span class="dot" style="background:#34d399"></span>Day: ↑↓ Time → → Week</button>
+      <button class="demo-chip" data-demo="week-to-month"><span class="dot" style="background:#60a5fa"></span>Week → ⌘↓ Month → ⌘↑</button>
+      <button class="demo-chip" data-demo="conflict"><span class="dot" style="background:#fbbf24"></span>↑↓ into Conflict → Snap Free</button>
+      <button class="demo-chip" data-demo="span"><span class="dot" style="background:#c084fc"></span>Single Day → ⇧→ Multi-Day</button>
+      <button class="demo-chip" data-demo="cross-month"><span class="dot" style="background:#ff6363"></span>Cross Dec 31 → Dual Month</button>
+      <button class="demo-chip" data-demo="year"><span class="dot" style="background:#60a5fa"></span>Month → ⌘↓ 12-Month Horizon</button>
+    </div>
+
+    <div class="rc-window" id="rc-window">
+      <div class="rc-topbar">
+        <div class="rc-top-left">
+          <div class="scale-pills" id="scale-pills">
+            <button class="scale-pill" data-scale="day">Day</button>
+            <button class="scale-pill active" data-scale="week">Week</button>
+            <button class="scale-pill" data-scale="month">Month</button>
+            <button class="scale-pill" data-scale="year">Year</button>
+          </div>
+          <span class="morph-badge" id="morph-reason">Auto · Within 7 days</span>
+        </div>
+        <span class="morph-badge">Anchor: Thu Dec 10, 2026 · 11:57 AM</span>
+      </div>
+
+      <div class="rc-main">
+        <div class="stage-col">
+          <div class="viz-canvas">
+            <div class="viz-head">
+              <div class="viz-title-wrap">
+                <button class="cal-dot-btn" id="cal-dot-btn" title="Click to switch calendar"></button>
+                <div class="title-stack">
+                  <input class="editable-title" id="editable-title" value="Coffee with Sarah" aria-label="Event title" title="Click to edit title inline" />
+                  <div class="viz-sub" id="viz-sub">Tomorrow · Fri, Dec 11 · 2:30 – 3:15 PM · Personal</div>
+                </div>
+              </div>
+              <div class="status-pill" id="status-pill">Tomorrow</div>
+            </div>
+
+            <!-- 12-Month Year Horizon (auto-unfolds for > 90d or Year mode) -->
+            <div class="year-horizon" id="year-horizon"></div>
+
+            <div class="cal-subheader">
+              <div class="month-heading" id="month-heading">December 2026</div>
+              <div class="cal-hint" id="cal-hint">↓ next week (morphs to Month) · ←/→ day</div>
+            </div>
+
+            <!-- Persistent Shared-Element Morph Viewport -->
+            <div class="morph-viewport" id="morph-viewport">
+              <div class="primary-pane" id="primary-pane">
+                <div class="dow-row" id="dow-row"></div>
+                <div class="time-gutter" id="time-gutter"></div>
+                <div class="hour-lines-layer" id="hour-lines-layer"></div>
+                <div class="now-line" id="now-line"><span class="now-tag">NOW 11:57</span></div>
+                <div class="cells-layer" id="cells-layer"></div>
+              </div>
+
+              <div class="cross-arrow" id="cross-arrow">
+                <small>2027</small>
+                <span>→</span>
+              </div>
+
+              <div class="secondary-pane" id="secondary-pane">
+                <div class="mini-cal">
+                  <div class="mini-cal-title" id="sec-title">January 2027</div>
+                  <div class="mini-dow"><span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span></div>
+                  <div class="mini-grid" id="sec-grid"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="rc-rail">
+          <div class="rail-block">
+            <span class="rail-label">When</span>
+            <span class="rail-value" id="rail-when">Fri, Dec 11 · 2:30 – 3:15 PM</span>
+          </div>
+          <div class="rail-sep"></div>
+
+          <div class="rail-block">
+            <span class="rail-label">Calendar (click to switch)</span>
+            <div class="tag-list">
+              <button class="tag-btn" id="rail-cal-btn"></button>
+            </div>
+          </div>
+
+          <div class="rail-block">
+            <span class="rail-label">Schedule</span>
+            <div class="tag-list" id="rail-schedule"></div>
+          </div>
+
+          <div class="rail-sep"></div>
+
+          <div class="rail-block">
+            <span class="rail-label">Small Steps (Plain Arrows)</span>
+            <div class="tag-list">
+              <button class="tag-btn" data-act="time-prev">↑ −30m</button>
+              <button class="tag-btn" data-act="time-next">↓ +30m</button>
+              <button class="tag-btn" data-act="day-prev">← −1d</button>
+              <button class="tag-btn" data-act="day-next">→ +1d</button>
+            </div>
+          </div>
+
+          <div class="rail-block">
+            <span class="rail-label">Big Jumps (<span class="mod-sym">⌘</span> + Arrows)</span>
+            <div class="tag-list">
+              <button class="tag-btn" data-act="week-prev"><span class="mod-sym">⌘</span>↑ −1wk</button>
+              <button class="tag-btn" data-act="week-next"><span class="mod-sym">⌘</span>↓ +1wk</button>
+              <button class="tag-btn" data-act="month-prev"><span class="mod-sym">⌘</span>← −1mo</button>
+              <button class="tag-btn" data-act="month-next"><span class="mod-sym">⌘</span>→ +1mo</button>
+            </div>
+          </div>
+
+          <div class="rail-block">
+            <span class="rail-label">Span &amp; All-Day</span>
+            <div class="tag-list">
+              <button class="tag-btn" data-act="span-grow">⇧→ +1d Span</button>
+              <button class="tag-btn" data-act="span-reset">Single Day</button>
+              <button class="tag-btn" data-act="toggle-allday" id="btn-allday">All-Day (A)</button>
+            </div>
+          </div>
+
+          <div class="rail-sep"></div>
+          <div class="rail-block">
+            <span class="rail-label">Spatial Interaction</span>
+            <span style="font-size:11px; color:var(--text-2); line-height:1.45;">
+              Click any date cell to jump, <strong>Shift+Click</strong> a second date to stretch a span, or click the title above to edit inline.
+            </span>
+          </div>
+        </aside>
+      </div>
+
+      <div class="rc-footer">
+        <div class="footer-left">
+          <span class="app-icon-mini">+</span>
+          <button class="mod-pill" id="btn-mod-lock" title="Hold ⌘/Ctrl or click to toggle Big Jump mode">
+            <span class="mod-sym">⌘</span> Big Jump
+          </button>
+        </div>
+        <div class="footer-keys" id="footer-keys">
+          <span id="fk-ud"><span class="kbd">↑</span><span class="kbd">↓</span> ±30m</span>
+          <span id="fk-lr"><span class="kbd">←</span><span class="kbd">→</span> ±1d</span>
+          <span id="fk-mod"><span class="kbd kbd-mod"><span class="mod-sym">⌘</span></span> Grid Jump</span>
+          <span><span class="kbd">⇧→</span> Span</span>
+          <button class="save-btn" id="btn-save">Add to Calendar <span class="kbd">↵</span></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes-grid">
+      <div class="note-card">
+        <h3>1. Small vs. Big (<span class="mod-sym">⌘</span>) Arrows</h3>
+        <p>
+          Plain arrows act in the current visual axis: on Day/Week, <strong>↑/↓</strong> glides time ±30m while <strong>←/→</strong> moves ±1 day (morphing Day ↔ Week). Hold <strong><span class="mod-sym">⌘</span></strong> (or <strong>Ctrl</strong>) to roam the calendar grid across days/weeks/months without disturbing the time.
+        </p>
+      </div>
+      <div class="note-card">
+        <h3>2. Full-Bleed Canvas</h3>
+        <p>
+          Removing the nested card frame lets the calendar grid breathe edge-to-edge across the entire left pane and dynamically expand vertically via <code>ResizeObserver</code>.
+        </p>
+      </div>
+      <div class="note-card">
+        <h3>3. What Works Inside Raycast</h3>
+        <p>
+          In Raycast's <code>&lt;Detail&gt;</code>, we can remove our SVG's inner card frame so it blends seamlessly with the pane (Raycast still enforces ~16px outer Markdown padding) and wire <strong>small vs. big</strong> shortcuts. True 0px full-bleed + 60fps spring morphs require a companion native SwiftUI popover.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-hud" id="toast-hud"></div>
+
+  <script>
+    // Anchor "Now": Thu Dec 10, 2026, 11:57 AM
+    const NOW = new Date(2026, 11, 10, 11, 57, 0);
+    const TODAY_KEY = "2026-12-10";
+
+    const CALENDARS = [
+      { id: "personal", name: "Personal", color: "#60a5fa", lightColor: "#2563eb" },
+      { id: "work", name: "Work", color: "#818cf8", lightColor: "#4f46e5" },
+      { id: "travel", name: "Travel", color: "#34d399", lightColor: "#059669" }
+    ];
+
+    // Mock existing EventKit schedule for realistic context & conflict morphing
+    const EXISTING = [
+      { date: "2026-12-08", startHr: 13, endHr: 14, title: "Sprint Sync" },
+      { date: "2026-12-09", startHr: 12.5, endHr: 13.5, title: "Lunch" },
+      { date: "2026-12-10", startHr: 12, endHr: 13, title: "Team Lunch" },
+      { date: "2026-12-10", startHr: 16.25, endHr: 17.25, title: "Gym" },
+      { date: "2026-12-11", startHr: 12, endHr: 13, title: "Lunch" },
+      { date: "2026-12-11", startHr: 15.0, endHr: 16.0, title: "1:1 with Alex" },
+      { date: "2026-12-12", startHr: 11, endHr: 12, title: "Brunch" },
+      { date: "2026-12-15", startHr: 10, endHr: 11, title: "Design Review" },
+      { date: "2026-12-18", startHr: 14, endHr: 15, title: "Dentist" },
+      { date: "2026-12-22", startHr: 15, endHr: 16, title: "All Hands" }
+    ];
+
+    const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    const MONTHS_S = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const DOW_S = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    const DOW_U = ["SUN","MON","TUE","WED","THU","FRI","SAT"];
+
+    const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+    const MOD_SYM = IS_MAC ? "⌘" : "Ctrl";
+
+    const state = {
+      title: "Coffee with Sarah",
+      startDate: new Date(2026, 11, 10), // Today · Thu Dec 10, 2026 (starts in Day View!)
+      spanDays: 1,
+      startMin: 14 * 60 + 30, // 2:30 PM
+      durationMin: 45,
+      isAllDay: false,
+      calIdx: 0,
+      manualScale: null, // null = auto, or "day" | "week" | "month" | "year"
+      renderedMonthKey: "", // YYYY-MM currently mounted in persistent DOM grid
+      cellMap: new Map(), // dateKey -> { el, row, col, inMonth, date, evWrap, ghostLayer, ghostEls, activeEv, conflictHatch, subEl }
+      modHeld: false,
+      modLocked: false,
+      modStartScale: null, // scale when modifier was engaged (keeps holding ⌘ consistent across rows)
+      demoTimer: null
+    };
+
+    // Date helpers
+    function dateKey(d) {
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    function addDays(d, n) {
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    }
+
+    function addMonths(d, n) {
+      const targetFirst = new Date(d.getFullYear(), d.getMonth() + n, 1);
+      const maxDay = new Date(targetFirst.getFullYear(), targetFirst.getMonth() + 1, 0).getDate();
+      return new Date(targetFirst.getFullYear(), targetFirst.getMonth(), Math.min(d.getDate(), maxDay));
+    }
+
+    function isSameWeekAsToday(d) {
+      const sunStart = addDays(NOW, -NOW.getDay());
+      const satEnd = addDays(sunStart, 6);
+      const t = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+      const s = Date.UTC(sunStart.getFullYear(), sunStart.getMonth(), sunStart.getDate());
+      const e = Date.UTC(satEnd.getFullYear(), satEnd.getMonth(), satEnd.getDate());
+      return t >= s && t <= e;
+    }
+
+    function diffDays(a, b) {
+      const ua = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+      const ub = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+      return Math.round((ub - ua) / 86400000);
+    }
+
+    function formatMin(m) {
+      const clamped = ((m % 1440) + 1440) % 1440;
+      const h = Math.floor(clamped / 60);
+      const mm = clamped % 60;
+      const p = h >= 12 ? "PM" : "AM";
+      const h12 = h % 12 === 0 ? 12 : h % 12;
+      return mm === 0 ? `${h12} ${p}` : `${h12}:${String(mm).padStart(2, "0")} ${p}`;
+    }
+
+    function getEndDate() {
+      return addDays(state.startDate, Math.max(0, state.spanDays - 1));
+    }
+
+    function getConflictsFor(date, startMin, durationMin) {
+      if (state.isAllDay || state.spanDays > 1) return [];
+      const k = dateKey(date);
+      const sHr = startMin / 60;
+      const eHr = (startMin + durationMin) / 60;
+      return EXISTING.filter((ev) => ev.date === k && ev.endHr > sHr && ev.startHr < eHr);
+    }
+
+    function getNextFreeMin(date, startMin, durationMin) {
+      const conflicts = getConflictsFor(date, startMin, durationMin);
+      if (conflicts.length === 0) return null;
+      return Math.round(Math.max(...conflicts.map((c) => c.endHr)) * 60);
+    }
+
+    // Determine effective visual scale ("day" | "week" | "month" | "year")
+    function resolveScale() {
+      const endDate = getEndDate();
+      const crossMonth =
+        state.spanDays > 1 &&
+        (endDate.getMonth() !== state.startDate.getMonth() || endDate.getFullYear() !== state.startDate.getFullYear());
+      const delta = diffDays(NOW, state.startDate);
+      const conflicts = getConflictsFor(state.startDate, state.startMin, state.durationMin);
+
+      if (crossMonth) return { scale: "month", crossMonth: true, reason: "Auto · Cross-Month Bridge" };
+      if (state.manualScale) {
+        return { scale: state.manualScale, crossMonth: false, reason: `Pinned · ${state.manualScale[0].toUpperCase() + state.manualScale.slice(1)} View` };
+      }
+      if (conflicts.length > 0) return { scale: "day", crossMonth: false, reason: "Auto · Conflict Zoom" };
+      if (state.spanDays > 1) return { scale: "month", crossMonth: false, reason: `Auto · ${state.spanDays}-Day Span` };
+      if (delta === 0 && !state.isAllDay) return { scale: "day", crossMonth: false, reason: "Auto · Today Live Timeline" };
+      if (isSameWeekAsToday(state.startDate) || (delta >= -2 && delta <= 6)) {
+        return { scale: "week", crossMonth: false, reason: "Auto · Current Week Context" };
+      }
+      if (delta > 90 || state.startDate.getFullYear() > NOW.getFullYear() + 1 || (state.startDate.getFullYear() > NOW.getFullYear() && state.startDate.getMonth() >= 3)) {
+        return { scale: "year", crossMonth: false, reason: "Auto · Far Horizon (> 90d)" };
+      }
+      return { scale: "month", crossMonth: false, reason: "Auto · Target Month" };
+    }
+
+    // Build persistent DOM grid for a given year/month
+    function ensureMonthGrid(year, month) {
+      const mKey = `${year}-${month}`;
+      if (state.renderedMonthKey === mKey) return;
+      state.renderedMonthKey = mKey;
+      state.cellMap.clear();
+
+      const cellsLayer = document.getElementById("cells-layer");
+      cellsLayer.innerHTML = "";
+
+      const firstDow = new Date(year, month, 1).getDay();
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const totalSlots = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+      const numRows = totalSlots / 7;
+      cellsLayer.dataset.rows = String(numRows);
+
+      for (let i = 0; i < totalSlots; i++) {
+        const dt = new Date(year, month, 1 - firstDow + i);
+        const k = dateKey(dt);
+        const row = Math.floor(i / 7);
+        const col = i % 7;
+        const inMonth = dt.getMonth() === month;
+
+        const el = document.createElement("div");
+        el.className = "day-cell" + (inMonth ? "" : " out-month");
+        el.dataset.key = k;
+
+        const numEl = document.createElement("div");
+        numEl.className = "day-num";
+        numEl.textContent = String(dt.getDate());
+
+        const subEl = document.createElement("div");
+        subEl.className = "day-sub";
+        subEl.textContent = k === TODAY_KEY ? "TODAY" : "ALL DAY";
+
+        const dotsEl = document.createElement("div");
+        dotsEl.className = "busy-dots";
+        const dayEvs = EXISTING.filter((e) => e.date === k);
+        for (let d = 0; d < Math.min(3, dayEvs.length); d++) {
+          const dot = document.createElement("span");
+          dot.className = "busy-dot";
+          dotsEl.appendChild(dot);
+        }
+
+        const evWrap = document.createElement("div");
+        evWrap.className = "cell-events";
+
+        const ghostLayer = document.createElement("div");
+        ghostLayer.className = "ghost-layer";
+        const ghostEls = dayEvs.map((ev) => {
+          const g = document.createElement("div");
+          g.className = "ghost-ev";
+          g.textContent = ev.title;
+          const topP = Math.max(0, Math.min(96, ((ev.startHr - 11) / 7) * 100));
+          const botP = Math.max(0, Math.min(98, ((ev.endHr - 11) / 7) * 100));
+          g.style.top = `${topP}%`;
+          g.style.height = `${Math.max(10, botP - topP)}%`;
+          ghostLayer.appendChild(g);
+          return { el: g, ev };
+        });
+
+        const activeEv = document.createElement("div");
+        activeEv.className = "active-ev";
+
+        const conflictHatch = document.createElement("div");
+        conflictHatch.className = "conflict-hatch";
+
+        evWrap.appendChild(ghostLayer);
+        evWrap.appendChild(activeEv);
+        evWrap.appendChild(conflictHatch);
+
+        el.appendChild(numEl);
+        el.appendChild(subEl);
+        el.appendChild(dotsEl);
+        el.appendChild(evWrap);
+
+        el.addEventListener("click", (e) => {
+          stopDemo();
+          if (e.shiftKey) {
+            const diff = diffDays(state.startDate, dt);
+            if (diff >= 0) {
+              state.spanDays = diff + 1;
+            } else {
+              const oldEnd = getEndDate();
+              state.startDate = dt;
+              state.spanDays = diffDays(dt, oldEnd) + 1;
+            }
+          } else {
+            state.startDate = dt;
+            state.spanDays = 1;
+          }
+          state.manualScale = null;
+          render();
+        });
+
+        cellsLayer.appendChild(el);
+        state.cellMap.set(k, { el, row, col, inMonth, date: dt, evWrap, ghostLayer, ghostEls, activeEv, conflictHatch, subEl });
+      }
+    }
+
+    // Static time axis & DOW setup
+    function initStaticLayers() {
+      const dowRow = document.getElementById("dow-row");
+      dowRow.innerHTML = DOW_U.map((d, i) => `<div class="dow-cell" data-col="${i}">${d}</div>`).join("");
+
+      const gutter = document.getElementById("time-gutter");
+      const lines = document.getElementById("hour-lines-layer");
+      // 11 AM -> 6 PM (7 hours)
+      const hrs = ["11a", "12p", "1p", "2p", "3p", "4p", "5p", "6p"];
+      gutter.innerHTML = hrs
+        .map((lbl, i) => `<div class="time-tick-lbl" style="top:${(i / 7) * 100}%">${lbl}</div>`)
+        .join("");
+      lines.innerHTML = hrs
+        .map((_, i) => `<div class="hour-line" style="top:${(i / 7) * 100}%"></div>`)
+        .join("");
+    }
+
+    function renderYearHorizon() {
+      const el = document.getElementById("year-horizon");
+      const targetYm = state.startDate.getFullYear() * 12 + state.startDate.getMonth();
+      const nowYm = NOW.getFullYear() * 12 + NOW.getMonth();
+      let html = "";
+      for (let i = 0; i < 12; i++) {
+        const mDate = new Date(NOW.getFullYear(), NOW.getMonth() + i, 1);
+        const ym = mDate.getFullYear() * 12 + mDate.getMonth();
+        const isNow = i === 0;
+        const isTarget = ym === targetYm;
+        const isBetween = ym > nowYm && ym < targetYm;
+        const cls = isTarget ? "target" : isNow ? "now" : isBetween ? "between" : "";
+        const yrLbl = i === 0 || mDate.getMonth() === 0 || isTarget ? `'${String(mDate.getFullYear()).slice(2)}` : "";
+        html += `<div class="yr-month ${cls}" data-ym="${mDate.getFullYear()}-${mDate.getMonth()}">
+          <span>${MONTHS_S[mDate.getMonth()]}</span>
+          <small>${yrLbl}</small>
+        </div>`;
+      }
+      el.innerHTML = html;
+      el.querySelectorAll(".yr-month").forEach((node) => {
+        node.addEventListener("click", () => {
+          stopDemo();
+          const [y, m] = node.dataset.ym.split("-").map(Number);
+          const day = Math.min(state.startDate.getDate(), new Date(y, m + 1, 0).getDate());
+          state.startDate = new Date(y, m, day);
+          state.spanDays = 1;
+          state.manualScale = null;
+          render();
+        });
+      });
+    }
+
+    function renderSecondaryMonth(nextYear, nextMonth, startK, endK) {
+      document.getElementById("sec-title").textContent = `${MONTHS[nextMonth]} ${nextYear}`;
+      const grid = document.getElementById("sec-grid");
+      const firstDow = new Date(nextYear, nextMonth, 1).getDay();
+      const daysInMonth = new Date(nextYear, nextMonth + 1, 0).getDate();
+      const total = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+      let html = "";
+      for (let i = 0; i < total; i++) {
+        const dt = new Date(nextYear, nextMonth, 1 - firstDow + i);
+        const k = dateKey(dt);
+        const inM = dt.getMonth() === nextMonth;
+        let cls = inM ? "" : " out";
+        if (inM && k >= startK && k <= endK) {
+          cls += k === endK ? " end-span" : " in-span";
+        }
+        html += `<div class="mini-day${cls}" data-k="${k}">${dt.getDate()}</div>`;
+      }
+      grid.innerHTML = html;
+      grid.querySelectorAll(".mini-day").forEach((el) => {
+        el.addEventListener("click", () => {
+          stopDemo();
+          const [y, m, d] = el.dataset.k.split("-").map(Number);
+          state.startDate = new Date(y, m - 1, d);
+          state.spanDays = 1;
+          state.manualScale = null;
+          render();
+        });
+      });
+    }
+
+    function render() {
+      const cal = CALENDARS[state.calIdx];
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      const accentHex = isLight ? cal.lightColor : cal.color;
+      document.documentElement.style.setProperty("--accent", accentHex);
+
+      const { scale, crossMonth, reason } = resolveScale();
+      const startK = dateKey(state.startDate);
+      const endDate = getEndDate();
+      const endK = dateKey(endDate);
+      const conflicts = getConflictsFor(state.startDate, state.startMin, state.durationMin);
+      const nextFreeMin = getNextFreeMin(state.startDate, state.startMin, state.durationMin);
+
+      // Update top scale pills
+      document.querySelectorAll(".scale-pill").forEach((b) => {
+        b.classList.toggle("active", b.dataset.scale === scale);
+      });
+      document.getElementById("morph-reason").textContent = reason;
+
+      // Update editable header
+      document.getElementById("cal-dot-btn").style.background = accentHex;
+      const titleInput = document.getElementById("editable-title");
+      if (document.activeElement !== titleInput) {
+        titleInput.value = state.title;
+      }
+
+      const delta = diffDays(NOW, state.startDate);
+      const relStr =
+        conflicts.length > 0
+          ? "Overlap!"
+          : state.spanDays > 1
+            ? `${state.spanDays} days`
+            : delta === 0
+              ? state.isAllDay
+                ? "Today"
+                : "Today"
+              : delta === 1
+                ? "Tomorrow"
+                : delta === -1
+                  ? "Yesterday"
+                  : delta > 1 && delta < 60
+                    ? `In ${delta}d`
+                    : delta >= 60
+                      ? `In ${Math.round(delta / 30)} mo`
+                      : `${Math.abs(delta)}d ago`;
+
+      const statusPill = document.getElementById("status-pill");
+      statusPill.textContent = relStr;
+      statusPill.className =
+        "status-pill" +
+        (conflicts.length > 0 ? " conflict" : state.spanDays > 1 ? " range" : state.isAllDay ? " allday" : "");
+
+      const dateText =
+        state.spanDays > 1
+          ? `${DOW_S[state.startDate.getDay()]}, ${MONTHS_S[state.startDate.getMonth()]} ${state.startDate.getDate()} – ${DOW_S[endDate.getDay()]}, ${MONTHS_S[endDate.getMonth()]} ${endDate.getDate()}, ${endDate.getFullYear()}`
+          : `${DOW_S[state.startDate.getDay()]}, ${MONTHS_S[state.startDate.getMonth()]} ${state.startDate.getDate()}, ${state.startDate.getFullYear()}`;
+      const timeText = state.isAllDay
+        ? "All-day"
+        : `${formatMin(state.startMin)} – ${formatMin(state.startMin + state.durationMin)}`;
+      document.getElementById("viz-sub").textContent = `${dateText} · ${timeText} · ${cal.name}`;
+      document.getElementById("rail-when").textContent = `${dateText} · ${timeText}`;
+
+      // Year Horizon unfold
+      const yearEl = document.getElementById("year-horizon");
+      const showYear = scale === "year";
+      yearEl.classList.toggle("open", showYear);
+      if (showYear) renderYearHorizon();
+
+      // Ensure persistent month cells exist for startDate's month
+      ensureMonthGrid(state.startDate.getFullYear(), state.startDate.getMonth());
+      document.getElementById("month-heading").textContent = `${MONTHS[state.startDate.getMonth()]} ${state.startDate.getFullYear()}`;
+
+      // Context hint + live modifier footer legend
+      const isModActive = state.modHeld || state.modLocked;
+      const effModScale = isModActive ? (state.modStartScale || scale) : scale;
+      const isTimeVertical = (scale === "day" || (scale === "week" && !state.isAllDay));
+      const isModGridFromTime = effModScale === "day" || (effModScale === "week" && !state.isAllDay);
+
+      const hintEl = document.getElementById("cal-hint");
+      if (crossMonth) {
+        hintEl.textContent = "Span bridges month boundary · ⇧← to shrink";
+      } else if (isModActive) {
+        hintEl.textContent = isModGridFromTime
+          ? `${MOD_SYM} Grid Mode · ↑↓ ±1wk (morphs Month) · ←→ ±1d`
+          : `${MOD_SYM} Big Jump · ←→ ±1mo · ↑↓ ±3mo (Year Horizon)`;
+      } else if (scale === "day") {
+        hintEl.textContent = conflicts.length
+          ? `Conflict · ↑↓ ±30m or click Snap Free · ←→ Week`
+          : `↑↓ ±30m time · ←→ Week (day before/after) · ${MOD_SYM}↑↓ Month`;
+      } else if (scale === "week" && !state.isAllDay) {
+        hintEl.textContent = `↑↓ ±30m time · ←→ ±1d · ${MOD_SYM}↓ Month`;
+      } else if (scale === "year") {
+        hintEl.textContent = `←→ ±1d · ↑↓ ±1wk · ${MOD_SYM}←→ ±1mo · ${MOD_SYM}↑↓ ±3mo`;
+      } else {
+        hintEl.textContent = `←→ ±1d · ↑↓ ±1wk (↑ back to Week) · ${MOD_SYM}←→ ±1mo`;
+      }
+
+      // Update live footer legend
+      const footerKeys = document.getElementById("footer-keys");
+      footerKeys.classList.toggle("mod-active", isModActive);
+      const modBtn = document.getElementById("btn-mod-lock");
+      modBtn.classList.toggle("active", isModActive);
+      modBtn.innerHTML = isModActive
+        ? `<span class="mod-sym">${MOD_SYM}</span> ${isModGridFromTime ? "Grid Active" : "Big Jump Active"}`
+        : `<span class="mod-sym">${MOD_SYM}</span> Big Jump`;
+
+      const fkUd = document.getElementById("fk-ud");
+      const fkLr = document.getElementById("fk-lr");
+      const fkMod = document.getElementById("fk-mod");
+      if (isModActive) {
+        if (isModGridFromTime) {
+          fkUd.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}↑</span><span class="kbd kbd-mod">${MOD_SYM}↓</span> ±1wk`;
+          fkLr.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}←</span><span class="kbd kbd-mod">${MOD_SYM}→</span> ±1d`;
+          fkMod.innerHTML = `<span class="kbd kbd-mod">Grid Nav</span>`;
+        } else {
+          fkUd.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}↑</span><span class="kbd kbd-mod">${MOD_SYM}↓</span> ±3mo`;
+          fkLr.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}←</span><span class="kbd kbd-mod">${MOD_SYM}→</span> ±1mo`;
+          fkMod.innerHTML = `<span class="kbd kbd-mod">Big Jump</span>`;
+        }
+      } else if (isTimeVertical) {
+        fkUd.innerHTML = `<span class="kbd">↑</span><span class="kbd">↓</span> ±30m`;
+        fkLr.innerHTML = `<span class="kbd">←</span><span class="kbd">→</span> ${scale === "day" ? "Week" : "±1d"}`;
+        fkMod.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}</span> Grid Jump`;
+      } else {
+        fkUd.innerHTML = `<span class="kbd">↑</span><span class="kbd">↓</span> ±1wk`;
+        fkLr.innerHTML = `<span class="kbd">←</span><span class="kbd">→</span> ±1d`;
+        fkMod.innerHTML = `<span class="kbd kbd-mod">${MOD_SYM}</span> ±1mo / ±3mo`;
+      }
+
+      // Cross-month split
+      const viewport = document.getElementById("morph-viewport");
+      viewport.classList.toggle("split-cross", crossMonth);
+      if (crossMonth) {
+        const nextM = new Date(state.startDate.getFullYear(), state.startDate.getMonth() + 1, 1);
+        document.querySelector("#cross-arrow small").textContent =
+          nextM.getFullYear() !== state.startDate.getFullYear() ? String(nextM.getFullYear()) : MONTHS_S[nextM.getMonth()];
+        renderSecondaryMonth(nextM.getFullYear(), nextM.getMonth(), startK, endK);
+      }
+
+      // Compute layout geometry for the persistent cells!
+      const isTimedWeek = scale === "week" && !state.isAllDay;
+      const isDayMode = scale === "day";
+      const showGutter = isTimedWeek || isDayMode;
+
+      document.getElementById("dow-row").classList.toggle("with-gutter", showGutter);
+      document.getElementById("cells-layer").classList.toggle("with-gutter", showGutter);
+      document.getElementById("time-gutter").classList.toggle("visible", showGutter);
+      document.getElementById("hour-lines-layer").classList.toggle("visible", showGutter);
+
+      // Highlight active DOW header
+      document.querySelectorAll(".dow-cell").forEach((dc) => {
+        dc.classList.toggle("active-col", Number(dc.dataset.col) === state.startDate.getDay());
+      });
+
+      // NOW line (11:57 AM = 0.95h after 11:00 AM on a 7h axis, pixel-aligned with .time-gutter)
+      const nowLine = document.getElementById("now-line");
+      const showNow = isDayMode && startK === TODAY_KEY;
+      nowLine.classList.toggle("visible", showNow);
+      const cellsLayerEl = document.getElementById("cells-layer");
+      const cellsH = Math.max(240, cellsLayerEl.clientHeight || 340);
+      const timeAxisTop = 50;
+      const timeAxisH = Math.max(180, cellsH - 30);
+      const nowPct = (0.95 / 7) * 100;
+      nowLine.style.top = `${timeAxisTop + (nowPct / 100) * timeAxisH}px`;
+
+      const selectedMeta = state.cellMap.get(startK);
+      const activeRow = selectedMeta ? selectedMeta.row : 1;
+      const activeCol = selectedMeta ? selectedMeta.col : 0;
+      const numRows = Number(cellsLayerEl.dataset.rows || "5");
+      const monthRowH = cellsH / numRows;
+
+      // Apply exact interpolated coordinates to EVERY persistent cell!
+      state.cellMap.forEach((cell, k) => {
+        const { el, row, col, ghostEls, activeEv, conflictHatch, subEl } = cell;
+        const isSelected = k === startK;
+        const inRange = state.spanDays > 1 && k >= startK && k <= endK;
+        const isRangeEnd = state.spanDays > 1 && (k === startK || k === endK);
+        const isToday = k === TODAY_KEY;
+
+        // Clean mode classes
+        el.classList.remove("mode-month", "mode-week-timed", "mode-week-allday", "mode-day", "is-selected", "in-range", "range-end", "is-today");
+        if (isToday) el.classList.add("is-today");
+        if (inRange) el.classList.add("in-range");
+        if (isSelected) el.classList.add("is-selected");
+        if (isRangeEnd) el.classList.add("range-end");
+
+        let leftPct = (col / 7) * 100;
+        let widthPct = (1 / 7) * 100;
+        let topPx = row * monthRowH;
+        let heightPx = monthRowH - 4;
+        let opacity = 1;
+        let pointer = "auto";
+
+        if (scale === "month" || scale === "year") {
+          el.classList.add("mode-month");
+        } else if (scale === "week") {
+          el.classList.add(state.isAllDay ? "mode-week-allday" : "mode-week-timed");
+          if (row === activeRow) {
+            topPx = state.isAllDay ? Math.round(cellsH * 0.14) : 2;
+            heightPx = state.isAllDay ? Math.round(cellsH * 0.66) : cellsH - 4;
+            opacity = 1;
+          } else if (row < activeRow) {
+            topPx = -36 - (activeRow - row) * 26;
+            heightPx = 28;
+            opacity = 0;
+            pointer = "none";
+          } else {
+            topPx = cellsH + 16 + (row - activeRow) * 26;
+            heightPx = 28;
+            opacity = 0;
+            pointer = "none";
+          }
+        } else if (scale === "day") {
+          el.classList.add("mode-day");
+          if (row === activeRow && col === activeCol) {
+            leftPct = 0;
+            widthPct = 100;
+            topPx = 2;
+            heightPx = cellsH - 4;
+            opacity = 1;
+          } else if (row === activeRow) {
+            leftPct = col < activeCol ? -16 : 104;
+            widthPct = 12;
+            topPx = 2;
+            heightPx = cellsH - 4;
+            opacity = 0;
+            pointer = "none";
+          } else {
+            topPx = row < activeRow ? -40 : cellsH + 24;
+            heightPx = 28;
+            opacity = 0;
+            pointer = "none";
+          }
+        }
+
+        el.style.left = `calc(${leftPct}% + 2px)`;
+        el.style.width = `calc(${widthPct}% - 4px)`;
+        el.style.top = `${topPx}px`;
+        el.style.height = `${heightPx}px`;
+        el.style.opacity = String(opacity);
+        el.style.pointerEvents = pointer;
+
+        subEl.textContent = isSelected ? "ALL DAY" : isToday ? "TODAY" : "";
+
+        // Smoothly update persistent timed event nodes (enables spring gliding on ↑/↓ ±30m!)
+        const showTimed = row === activeRow && (isTimedWeek || isDayMode);
+        const hasDayConflict = showTimed && isSelected && conflicts.length > 0;
+        const pct = (hr) => Math.max(0, Math.min(96, ((hr - 11) / 7) * 100));
+
+        ghostEls.forEach(({ el: gEl, ev }) => {
+          gEl.classList.toggle("split-left", hasDayConflict && conflicts.includes(ev));
+        });
+
+        if (showTimed && isSelected && !state.isAllDay) {
+          const sHr = state.startMin / 60;
+          const eHr = (state.startMin + state.durationMin) / 60;
+          const topP = pct(sHr);
+          const hP = Math.max(12, pct(eHr) - topP);
+          activeEv.classList.add("visible");
+          activeEv.classList.toggle("split-right", hasDayConflict);
+          activeEv.style.top = `${topP}%`;
+          activeEv.style.height = `${hP}%`;
+          const safeTitle = state.title.replace(/</g, "&lt;");
+          const timeLbl = `${formatMin(state.startMin)}${isDayMode ? " – " + formatMin(state.startMin + state.durationMin) : ""}`;
+          activeEv.innerHTML = `${safeTitle}<small>${timeLbl}</small>`;
+
+          if (hasDayConflict) {
+            const c = conflicts[0];
+            const ovTop = pct(Math.max(sHr, c.startHr));
+            const ovBot = pct(Math.min(eHr, c.endHr));
+            conflictHatch.style.top = `${ovTop}%`;
+            conflictHatch.style.height = `${Math.max(5, ovBot - ovTop)}%`;
+            conflictHatch.classList.add("visible");
+          } else {
+            conflictHatch.classList.remove("visible");
+          }
+        } else {
+          activeEv.classList.remove("visible", "split-right");
+          conflictHatch.classList.remove("visible");
+        }
+      });
+
+      // Update Right Rail
+      const railCal = document.getElementById("rail-cal-btn");
+      railCal.innerHTML = `<span class="dot" style="background:${accentHex}"></span>${cal.name}`;
+
+      const railSched = document.getElementById("rail-schedule");
+      if (conflicts.length > 0) {
+        railSched.innerHTML = `
+          <span class="tag-btn amber">Overlaps ${conflicts[0].title}</span>
+          ${nextFreeMin !== null ? `<button class="tag-btn green" id="btn-snap-free">Snap ${formatMin(nextFreeMin)}</button>` : ""}
+        `;
+        const snapBtn = document.getElementById("btn-snap-free");
+        if (snapBtn) {
+          snapBtn.addEventListener("click", () => {
+            stopDemo();
+            state.startMin = nextFreeMin;
+            state.manualScale = null;
+            render();
+            showHud(`Snapped to free slot · ${formatMin(nextFreeMin)}`);
+          });
+        }
+      } else {
+        const count = EXISTING.filter((e) => e.date === startK).length;
+        railSched.innerHTML =
+          count > 0
+            ? `<span class="tag-btn">${count} other ${count === 1 ? "event" : "events"} that day</span>`
+            : `<span class="tag-btn green">Clear · No conflicts</span>`;
+      }
+
+      document.getElementById("btn-allday").textContent = state.isAllDay ? "Timed (A)" : "All-Day (A)";
+    }
+
+    function showHud(msg) {
+      const hud = document.getElementById("toast-hud");
+      hud.textContent = msg;
+      hud.classList.add("show");
+      clearTimeout(hud._t);
+      hud._t = setTimeout(() => hud.classList.remove("show"), 2000);
+    }
+
+    // Actions
+    function nudgeDays(delta) {
+      state.startDate = addDays(state.startDate, delta);
+      state.manualScale = null;
+      render();
+    }
+
+    function nudgeMonths(delta) {
+      state.startDate = addMonths(state.startDate, delta);
+      state.manualScale = null;
+      render();
+    }
+
+    function nudgeTime(deltaMin) {
+      state.isAllDay = false;
+      const maxStart = 18 * 60 - state.durationMin;
+      state.startMin = Math.max(11 * 60, Math.min(maxStart, state.startMin + deltaMin));
+      state.manualScale = null;
+      render();
+    }
+
+    function nudgeDuration(deltaMin) {
+      state.isAllDay = false;
+      state.durationMin = Math.max(15, Math.min(240, state.durationMin + deltaMin));
+      state.manualScale = null;
+      render();
+    }
+
+    function stopDemo() {
+      if (state.demoTimer) {
+        clearTimeout(state.demoTimer);
+        state.demoTimer = null;
+      }
+      document.querySelectorAll(".demo-chip").forEach((c) => c.classList.remove("playing"));
+    }
+
+    function runChoreography(name, chipEl) {
+      stopDemo();
+      chipEl.classList.add("playing");
+      const slow = document.documentElement.getAttribute("data-speed") === "slow";
+      const stepMs = slow ? 1750 : 1050;
+      const steps = [];
+
+      if (name === "day-time-week") {
+        steps.push(() => {
+          state.title = "Coffee with Sarah";
+          state.startDate = new Date(2026, 11, 10);
+          state.spanDays = 1;
+          state.isAllDay = false;
+          state.startMin = 14 * 60;
+          state.durationMin = 45;
+          state.manualScale = null;
+          render();
+          showHud("Today (Day View) · 2:00 PM");
+        });
+        steps.push(() => {
+          nudgeTime(30);
+          showHud("Plain ↓ → Glides time +30m to 2:30 PM");
+        });
+        steps.push(() => {
+          nudgeTime(30);
+          showHud("Plain ↓ → Glides time +30m to 3:00 PM");
+        });
+        steps.push(() => {
+          nudgeDays(-1);
+          showHud("Plain ← → Morphs Day into Week (Wed Dec 9, day before)");
+        });
+        steps.push(() => {
+          nudgeDays(2);
+          showHud("Plain → → Glides across Week to Fri Dec 11 (day after)");
+        });
+      } else if (name === "week-to-month") {
+        steps.push(() => {
+          state.title = "Coffee with Sarah";
+          state.startDate = new Date(2026, 11, 11);
+          state.spanDays = 1;
+          state.isAllDay = false;
+          state.startMin = 14 * 60;
+          state.durationMin = 45;
+          state.manualScale = null;
+          render();
+          showHud("Start in Week View (Fri Dec 11)");
+        });
+        steps.push(() => {
+          nudgeDays(7);
+          showHud(`${MOD_SYM}↓ → Big jump folds Week into Month (Fri Dec 18)`);
+        });
+        steps.push(() => {
+          nudgeDays(7);
+          showHud(`${MOD_SYM}↓ again → Glides down to Fri Dec 25`);
+        });
+        steps.push(() => {
+          nudgeDays(-14);
+          showHud(`${MOD_SYM}↑ back to Dec 11 → Unfolds back into Week View`);
+        });
+      } else if (name === "conflict") {
+        steps.push(() => {
+          state.title = "Design Sync";
+          state.startDate = new Date(2026, 11, 11);
+          state.spanDays = 1;
+          state.isAllDay = false;
+          state.startMin = 14 * 60;
+          state.durationMin = 60;
+          state.manualScale = null;
+          render();
+          showHud("Week View · Fri Dec 11 · 2:00 PM (clear)");
+        });
+        steps.push(() => {
+          nudgeTime(60);
+          showHud("Plain ↓ to 3:00 PM → Zooms into Conflict Overlap with Alex!");
+        });
+        steps.push(() => {
+          state.startMin = 16 * 60;
+          render();
+          showHud("Click Snap Free → 4:00 PM (back to clean Week View)");
+        });
+      } else if (name === "span") {
+        steps.push(() => {
+          state.title = "Tokyo Trip";
+          state.startDate = new Date(2026, 11, 15);
+          state.spanDays = 1;
+          state.isAllDay = true;
+          state.manualScale = null;
+          render();
+          showHud("Single Day · Tue Dec 15");
+        });
+        steps.push(() => {
+          state.spanDays = 3;
+          render();
+          showHud("Shift+→ → Morphs into 3-Day Span");
+        });
+        steps.push(() => {
+          state.spanDays = 5;
+          render();
+          showHud("Shift+→ → Stretches across Dec 15–19");
+        });
+      } else if (name === "cross-month") {
+        steps.push(() => {
+          state.title = "Holiday Break";
+          state.startDate = new Date(2026, 11, 29);
+          state.spanDays = 2;
+          state.isAllDay = true;
+          state.manualScale = null;
+          render();
+          showHud("Dec 29–30 inside December");
+        });
+        steps.push(() => {
+          state.spanDays = 7;
+          render();
+          showHud("Extend past Dec 31 → Splits into Dual Cross-Month Bridge!");
+        });
+      } else if (name === "year") {
+        steps.push(() => {
+          state.title = "Passport Renewal";
+          state.startDate = new Date(2026, 11, 18);
+          state.spanDays = 1;
+          state.isAllDay = true;
+          state.manualScale = null;
+          render();
+          showHud("Month View · Dec 18, 2026");
+        });
+        steps.push(() => {
+          nudgeMonths(3);
+          showHud(`${MOD_SYM}↓ (+3 months) → Mar 18, 2027 · 12-Month Horizon unfolds!`);
+        });
+        steps.push(() => {
+          nudgeMonths(3);
+          showHud(`${MOD_SYM}↓ (+3 months) → Jun 18, 2027`);
+        });
+      }
+
+      let idx = 0;
+      function next() {
+        if (idx >= steps.length) {
+          chipEl.classList.remove("playing");
+          state.demoTimer = null;
+          return;
+        }
+        steps[idx++]();
+        state.demoTimer = setTimeout(next, stepMs);
+      }
+      next();
+    }
+
+    // Bind Controls
+    document.getElementById("btn-theme").addEventListener("click", (e) => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      e.currentTarget.textContent = next === "dark" ? "Light Mode" : "Dark Mode";
+      render();
+    });
+
+    document.getElementById("btn-slow").addEventListener("click", (e) => {
+      const slow = document.documentElement.getAttribute("data-speed") === "slow";
+      document.documentElement.setAttribute("data-speed", slow ? "normal" : "slow");
+      e.currentTarget.classList.toggle("active", !slow);
+    });
+
+    document.querySelectorAll(".scale-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopDemo();
+        state.manualScale = btn.dataset.scale;
+        render();
+      });
+    });
+
+    document.querySelectorAll(".demo-chip").forEach((chip) => {
+      chip.addEventListener("click", () => runChoreography(chip.dataset.demo, chip));
+    });
+
+    document.getElementById("editable-title").addEventListener("input", (e) => {
+      state.title = e.target.value || "Untitled Event";
+      render();
+    });
+
+    function cycleCalendar() {
+      stopDemo();
+      state.calIdx = (state.calIdx + 1) % CALENDARS.length;
+      render();
+    }
+
+    document.getElementById("cal-dot-btn").addEventListener("click", cycleCalendar);
+    document.getElementById("rail-cal-btn").addEventListener("click", cycleCalendar);
+
+    document.querySelectorAll("[data-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopDemo();
+        const act = btn.dataset.act;
+        if (act === "day-prev") nudgeDays(-1);
+        else if (act === "day-next") nudgeDays(1);
+        else if (act === "week-prev") nudgeDays(-7);
+        else if (act === "week-next") nudgeDays(7);
+        else if (act === "month-prev") nudgeMonths(-1);
+        else if (act === "month-next") nudgeMonths(1);
+        else if (act === "time-prev") nudgeTime(-30);
+        else if (act === "time-next") nudgeTime(30);
+        else if (act === "span-grow") {
+          state.isAllDay = true;
+          state.spanDays++;
+          state.manualScale = null;
+          render();
+        } else if (act === "span-reset") {
+          state.spanDays = 1;
+          state.manualScale = null;
+          render();
+        } else if (act === "toggle-allday") {
+          state.isAllDay = !state.isAllDay;
+          state.manualScale = null;
+          render();
+        }
+      });
+    });
+
+    document.getElementById("btn-mod-lock").addEventListener("click", () => {
+      state.modLocked = !state.modLocked;
+      state.modStartScale = state.modLocked ? resolveScale().scale : null;
+      render();
+    });
+
+    document.getElementById("btn-save").addEventListener("click", () => {
+      showHud(`✓ Saved "${state.title}" to ${CALENDARS[state.calIdx].name}`);
+    });
+
+    // Sync modifier key HUD live when holding Cmd / Ctrl
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Meta" || e.key === "Control") {
+        if (!state.modHeld) {
+          state.modHeld = true;
+          state.modStartScale = resolveScale().scale;
+          render();
+        }
+        return;
+      }
+
+      if (document.activeElement === document.getElementById("editable-title")) {
+        if (e.key === "Enter" || e.key === "Escape") {
+          document.getElementById("editable-title").blur();
+        }
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey || state.modLocked;
+      const curScale = resolveScale().scale;
+      const isTimeVertical = curScale === "day" || (curScale === "week" && !state.isAllDay);
+      const modScale = state.modStartScale || curScale;
+      const modGridFromTime = modScale === "day" || (modScale === "week" && !state.isAllDay);
+
+      if (e.key === "ArrowRight" && e.shiftKey) {
+        e.preventDefault();
+        stopDemo();
+        state.isAllDay = true;
+        state.spanDays++;
+        state.manualScale = null;
+        render();
+      } else if (e.key === "ArrowLeft" && e.shiftKey) {
+        e.preventDefault();
+        stopDemo();
+        state.spanDays = Math.max(1, state.spanDays - 1);
+        state.manualScale = null;
+        render();
+      } else if (e.key === "ArrowUp" && e.shiftKey) {
+        e.preventDefault();
+        stopDemo();
+        nudgeDuration(-15);
+      } else if (e.key === "ArrowDown" && e.shiftKey) {
+        e.preventDefault();
+        stopDemo();
+        nudgeDuration(15);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        stopDemo();
+        const dir = e.key === "ArrowRight" ? 1 : -1;
+        if (mod) {
+          if (modGridFromTime) {
+            nudgeDays(dir); // ⌘←/→ from Day/Week: seamless 2D grid cursor day-by-day
+          } else {
+            nudgeMonths(dir); // ⌘←/→ from Month/Year: big jump ±1 month
+          }
+        } else {
+          nudgeDays(dir); // Small ←/→: ±1 day (from Day View, morphs smoothly into Week!)
+        }
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        stopDemo();
+        const dir = e.key === "ArrowDown" ? 1 : -1;
+        if (mod) {
+          if (modGridFromTime) {
+            nudgeDays(dir * 7); // ⌘↑/↓ from Day/Week: ±1 week (morphs straight to Month!)
+          } else {
+            nudgeMonths(dir * 3); // ⌘↑/↓ from Month/Year: ±3 months (unfolds 12-Month Horizon!)
+          }
+        } else if (isTimeVertical) {
+          nudgeTime(dir * 30); // Small ↑/↓ in Day/Week: ±30 min along the time axis!
+        } else {
+          nudgeDays(dir * 7); // Small ↑/↓ in Month/All-Day: ±1 week row-by-row
+        }
+      } else if (e.key === "[") {
+        e.preventDefault();
+        stopDemo();
+        nudgeTime(-30);
+      } else if (e.key === "]") {
+        e.preventDefault();
+        stopDemo();
+        nudgeTime(30);
+      } else if (e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        stopDemo();
+        state.isAllDay = !state.isAllDay;
+        state.manualScale = null;
+        render();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        showHud(`✓ Saved "${state.title}" to ${CALENDARS[state.calIdx].name}`);
+      }
+    });
+
+    document.addEventListener("keyup", (e) => {
+      if (e.key === "Meta" || e.key === "Control") {
+        if (state.modHeld) {
+          state.modHeld = false;
+          if (!state.modLocked) state.modStartScale = null;
+          render();
+        }
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      if (state.modHeld) {
+        state.modHeld = false;
+        if (!state.modLocked) state.modStartScale = null;
+        render();
+      }
+    });
+
+    // Apply OS-appropriate modifier symbol (⌘ on macOS, Ctrl on Windows/Linux)
+    document.querySelectorAll(".mod-sym").forEach((el) => {
+      el.textContent = MOD_SYM;
+    });
+
+    initStaticLayers();
+    render();
+
+    // Keep full-bleed cells stretched to 100% height on resize or Year Horizon unfold
+    let roRaf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(roRaf);
+      roRaf = requestAnimationFrame(() => render());
+    });
+    ro.observe(document.getElementById("cells-layer"));
+  </script>
+</body>
+</html>

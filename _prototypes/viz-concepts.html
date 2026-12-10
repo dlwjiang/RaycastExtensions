@@ -1,0 +1,2128 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BYOK Calendar — Zero-Input Confirmation Visualization Concepts</title>
+  <style>
+    :root {
+      --page-bg: #0c0d10;
+      --page-surface: #14161b;
+      --page-card: #181a20;
+      --page-border: rgba(255, 255, 255, 0.08);
+      --page-border-strong: rgba(255, 255, 255, 0.14);
+      --text-primary: #f4f5f7;
+      --text-secondary: #9ca3af;
+      --text-muted: #6b7280;
+      --accent: #ff6363;
+      --accent-soft: rgba(255, 99, 99, 0.14);
+      --pill-bg: rgba(255, 255, 255, 0.06);
+      --pill-active-bg: #f4f5f7;
+      --pill-active-text: #0c0d10;
+
+      /* Raycast Window tokens (Dark) */
+      --rc-bg: #1c1d21;
+      --rc-bg-elevated: #23252b;
+      --rc-rail: #18191d;
+      --rc-border: rgba(255, 255, 255, 0.09);
+      --rc-divider: rgba(255, 255, 255, 0.07);
+      --rc-footer: #16171b;
+      --rc-text: #f3f4f6;
+      --rc-text-2: #9ca3af;
+      --rc-text-3: #6b7280;
+      --rc-kbd-bg: rgba(255, 255, 255, 0.08);
+      --rc-kbd-border: rgba(255, 255, 255, 0.12);
+      --rc-shadow: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.09);
+    }
+
+    html[data-theme="light"] {
+      --page-bg: #f3f4f6;
+      --page-surface: #ffffff;
+      --page-card: #ffffff;
+      --page-border: rgba(15, 23, 42, 0.08);
+      --page-border-strong: rgba(15, 23, 42, 0.15);
+      --text-primary: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #6b7280;
+      --accent: #e5484d;
+      --accent-soft: rgba(229, 72, 77, 0.10);
+      --pill-bg: rgba(15, 23, 42, 0.05);
+      --pill-active-bg: #111827;
+      --pill-active-text: #ffffff;
+
+      /* Raycast Window tokens (Light) */
+      --rc-bg: #f9fafb;
+      --rc-bg-elevated: #ffffff;
+      --rc-rail: #f3f4f6;
+      --rc-border: rgba(15, 23, 42, 0.09);
+      --rc-divider: rgba(15, 23, 42, 0.07);
+      --rc-footer: #f1f2f5;
+      --rc-text: #111827;
+      --rc-text-2: #4b5563;
+      --rc-text-3: #6b7280;
+      --rc-kbd-bg: rgba(15, 23, 42, 0.06);
+      --rc-kbd-border: rgba(15, 23, 42, 0.10);
+      --rc-shadow: 0 20px 50px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.09);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      background: var(--page-bg);
+      color: var(--text-primary);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      padding-bottom: 96px;
+    }
+
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 36px 28px 0;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 20px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--page-border);
+      margin-bottom: 24px;
+    }
+
+    .title-group h1 {
+      font-size: 26px;
+      font-weight: 680;
+      letter-spacing: -0.025em;
+      margin-bottom: 6px;
+    }
+
+    .title-group p {
+      color: var(--text-secondary);
+      font-size: 14px;
+      max-width: 720px;
+    }
+
+    .ref-date {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 12px;
+      color: var(--text-muted);
+      background: var(--pill-bg);
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--page-border);
+      white-space: nowrap;
+    }
+
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 28px;
+      padding: 12px 16px;
+      background: var(--page-surface);
+      border: 1px solid var(--page-border);
+      border-radius: 14px;
+      position: sticky;
+      top: 12px;
+      z-index: 30;
+      backdrop-filter: blur(12px);
+    }
+
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .control-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-right: 4px;
+    }
+
+    .pill-btn {
+      appearance: none;
+      border: 1px solid var(--page-border);
+      background: var(--pill-bg);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .pill-btn:hover {
+      border-color: var(--page-border-strong);
+      color: var(--text-primary);
+    }
+
+    .pill-btn.active {
+      background: var(--pill-active-bg);
+      color: var(--pill-active-text);
+      border-color: transparent;
+    }
+
+    .toggle-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      appearance: none;
+      border: 1px solid var(--page-border);
+      background: var(--pill-bg);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .toggle-btn:hover {
+      border-color: var(--page-border-strong);
+    }
+
+    .toggle-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+
+    .toggle-btn[aria-pressed="true"] .toggle-dot {
+      background: #34d399;
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.6);
+    }
+
+    /* Concept Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+
+    @media (max-width: 1020px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .concept-card {
+      background: var(--page-card);
+      border: 1px solid var(--page-border);
+      border-radius: 18px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+
+    .concept-card:hover {
+      border-color: var(--page-border-strong);
+    }
+
+    .concept-card.hidden {
+      display: none;
+    }
+
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .card-meta-left {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .card-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--text-muted);
+      letter-spacing: 0.03em;
+    }
+
+    .cat-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .card-title {
+      font-size: 16px;
+      font-weight: 640;
+      letter-spacing: -0.015em;
+    }
+
+    .prompt-chip {
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--pill-bg);
+      border: 1px solid var(--page-border);
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-style: italic;
+      max-width: 100%;
+    }
+
+    .expand-btn {
+      appearance: none;
+      border: 1px solid var(--page-border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+
+    .expand-btn:hover {
+      background: var(--pill-bg);
+      color: var(--text-primary);
+    }
+
+    /* Raycast Window Mockup */
+    .rc-window {
+      background: var(--rc-bg);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--rc-shadow);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+    }
+
+    .rc-header {
+      height: 36px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--rc-divider);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--rc-text-2);
+    }
+
+    .rc-header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .rc-back {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--rc-kbd-bg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      color: var(--rc-text-2);
+    }
+
+    .rc-nav-title {
+      font-weight: 550;
+      color: var(--rc-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .rc-header-tag {
+      font-size: 11px;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      color: var(--rc-text-3);
+      white-space: nowrap;
+    }
+
+    .rc-body {
+      display: flex;
+      min-height: 260px;
+    }
+
+    .rc-canvas {
+      flex: 1;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+    }
+
+    .rc-canvas svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 10px;
+    }
+
+    .rc-rail {
+      width: 190px;
+      flex-shrink: 0;
+      background: var(--rc-rail);
+      border-left: 1px solid var(--rc-divider);
+      padding: 14px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      font-size: 11.5px;
+    }
+
+    body[data-layout="canvas"] .rc-rail {
+      display: none;
+    }
+
+    .rail-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .rail-label {
+      font-size: 10px;
+      color: var(--rc-text-3);
+      font-weight: 500;
+    }
+
+    .rail-val {
+      color: var(--rc-text);
+      font-weight: 520;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      word-break: break-word;
+    }
+
+    .rail-divider {
+      height: 1px;
+      background: var(--rc-divider);
+      margin: 1px 0;
+    }
+
+    .rc-footer {
+      height: 36px;
+      padding: 0 12px;
+      background: var(--rc-footer);
+      border-top: 1px solid var(--rc-divider);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--rc-text-2);
+    }
+
+    .rc-footer-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .rc-app-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      background: linear-gradient(135deg, #ff6363, #818cf8);
+      display: inline-block;
+    }
+
+    .rc-footer-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .rc-act {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 520;
+    }
+
+    .rc-act.primary {
+      color: var(--rc-text);
+    }
+
+    .kbd {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 10px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      background: var(--rc-kbd-bg);
+      border: 1px solid var(--rc-kbd-border);
+      color: var(--rc-text-2);
+    }
+
+    .card-notes {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      padding-top: 2px;
+    }
+
+    .trigger-rule {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .trigger-rule strong {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    /* Section Headers */
+    .section-block {
+      margin-top: 52px;
+      padding-top: 32px;
+      border-top: 1px solid var(--page-border);
+    }
+
+    .section-block h2 {
+      font-size: 20px;
+      font-weight: 660;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+
+    .section-block > p {
+      color: var(--text-secondary);
+      font-size: 13.5px;
+      margin-bottom: 22px;
+      max-width: 760px;
+    }
+
+    /* Style Comparison Strip */
+    .style-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    @media (max-width: 960px) {
+      .style-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .style-card {
+      background: var(--page-card);
+      border: 1px solid var(--page-border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .style-card h3 {
+      font-size: 14.5px;
+      font-weight: 630;
+    }
+
+    .style-card p {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    .style-preview {
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--rc-border);
+      background: var(--rc-bg);
+    }
+
+    .style-preview svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Auto-Routing Decision Matrix */
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--page-card);
+      border: 1px solid var(--page-border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .matrix-table th,
+    .matrix-table td {
+      text-align: left;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--page-border);
+    }
+
+    .matrix-table th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      background: var(--pill-bg);
+      font-weight: 600;
+    }
+
+    .matrix-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .matrix-table code {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11.5px;
+      background: var(--pill-bg);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: var(--text-primary);
+    }
+
+    /* Lightbox Modal for full Raycast-scale preview */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-shell {
+      width: 100%;
+      max-width: 780px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .modal-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: #f3f4f6;
+      font-size: 13px;
+    }
+
+    .modal-close {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+      font-size: 12px;
+      padding: 5px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .modal-close:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+  </style>
+</head>
+<body data-layout="rail">
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>Zero-Input Confirmation Visualizations</h1>
+        <p>
+          After parsing natural language, skip the form fields completely: land directly on a spatial SVG calendar preview inside Raycast's <code>&lt;Detail&gt;</code> view. Hit <strong>Enter</strong> to save, or <strong>⌘E</strong> only if you want to edit.
+        </p>
+      </div>
+      <div class="ref-date">Anchor "Now": Thu, Dec 10, 2026 · 11:57 AM</div>
+    </header>
+
+    <div class="controls-bar">
+      <div class="control-group" id="filter-group">
+        <span class="control-label">Scenario</span>
+        <button class="pill-btn active" data-filter="all">All (12)</button>
+        <button class="pill-btn" data-filter="near">Within a Week (4)</button>
+        <button class="pill-btn" data-filter="far">Month &amp; Far (3)</button>
+        <button class="pill-btn" data-filter="range">Ranges (3)</button>
+        <button class="pill-btn" data-filter="edge">Smart Edge Cases (2)</button>
+      </div>
+
+      <div class="control-group">
+        <button class="toggle-btn" id="toggle-context" aria-pressed="true" title="Fetch real adjacent macOS Calendar events via EventKit">
+          <span class="toggle-dot"></span>
+          EventKit Schedule Context
+        </button>
+        <button class="toggle-btn" id="toggle-layout" aria-pressed="true" title="Toggle Raycast right metadata rail vs pure full-bleed canvas">
+          <span class="toggle-dot"></span>
+          Metadata Rail
+        </button>
+        <button class="toggle-btn" id="toggle-theme" aria-pressed="false">
+          <span class="toggle-dot"></span>
+          Light Mode
+        </button>
+      </div>
+    </div>
+
+    <div class="grid" id="cards-grid"></div>
+
+    <section class="section-block">
+      <h2>Visual Dialect Options</h2>
+      <p>
+        All 12 scenarios above can be rendered as pure inline SVG data URIs in Raycast (zero external deps, instant, dark/light aware). Pick which overall aesthetic you want the renderer to follow:
+      </p>
+      <div class="style-grid" id="style-grid"></div>
+    </section>
+
+    <section class="section-block">
+      <h2>Automatic Visualization Router</h2>
+      <p>
+        Because we already have a native Swift EventKit bridge, the confirmation view can inspect both the parsed event and nearby calendar events in ~10ms, then pick the most informative view automatically:
+      </p>
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Priority</th>
+            <th>Condition</th>
+            <th>Selected Visualization</th>
+            <th>Why It Helps</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>1</td>
+            <td><code>conflictEvents.length &gt; 0</code></td>
+            <td><strong>#3 Conflict Overlap Timeline</strong></td>
+            <td>Catches double-bookings visually before you press Enter.</td>
+          </tr>
+          <tr>
+            <td>2</td>
+            <td><code>foreignTimezone != localTz</code></td>
+            <td><strong>#11 Dual-Timezone Alignment</strong></td>
+            <td>Prevents ±1 day mistakes on international calls &amp; flights.</td>
+          </tr>
+          <tr>
+            <td>3</td>
+            <td><code>crossesMidnight &amp;&amp; !isAllDay</code></td>
+            <td><strong>#9 Midnight Bridge</strong></td>
+            <td>Confirms AM/PM didn't accidentally flip on late-night events.</td>
+          </tr>
+          <tr>
+            <td>4</td>
+            <td><code>recurrenceRule != null</code></td>
+            <td><strong>#10 Recurrence Cadence Matrix</strong></td>
+            <td>Verifies repeating weekday/monthly pattern at a glance.</td>
+          </tr>
+          <tr>
+            <td>5</td>
+            <td><code>endMonth != startMonth</code></td>
+            <td><strong>#7 Cross-Month Bridge</strong></td>
+            <td>Shows seamless span across month/year boundaries.</td>
+          </tr>
+          <tr>
+            <td>6</td>
+            <td><code>endDate &gt; startDate</code> (same month)</td>
+            <td><strong>#6 Month Continuous Span</strong></td>
+            <td>Displays multi-day trip/conference block + total day count.</td>
+          </tr>
+          <tr>
+            <td>7</td>
+            <td><code>deltaDays === 0 &amp;&amp; !isAllDay</code></td>
+            <td><strong>#1 Same-Day Live Timeline</strong></td>
+            <td>Anchors event against a live "NOW" line and countdown.</td>
+          </tr>
+          <tr>
+            <td>8</td>
+            <td><code>0 &lt;= deltaDays &lt;= 6</code></td>
+            <td><strong>#2 Week Time-Grid</strong> (timed) or <strong>#4 Week Strip</strong> (all-day)</td>
+            <td>Shows where the event lands in your current week + free slots.</td>
+          </tr>
+          <tr>
+            <td>9</td>
+            <td><code>7 &lt;= deltaDays &lt;= 90</code></td>
+            <td><strong>#5 Target Month Grid</strong></td>
+            <td>Spatial month context + relative distance from today.</td>
+          </tr>
+          <tr>
+            <td>10</td>
+            <td><code>deltaDays &gt; 90</code> (or next year)</td>
+            <td><strong>#8 12-Month Horizon + Target Month</strong></td>
+            <td>Makes far-future dates &amp; year transitions unmistakable.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <!-- Full-Scale Raycast Preview Modal -->
+  <div class="modal-backdrop" id="modal">
+    <div class="modal-shell">
+      <div class="modal-bar">
+        <span id="modal-label">Raycast 750px Preview</span>
+        <button class="modal-close" id="modal-close">Close (Esc)</button>
+      </div>
+      <div id="modal-content"></div>
+    </div>
+  </div>
+
+  <script>
+    // Global state
+    let svgUid = 0;
+    const state = {
+      theme: "dark",
+      showContext: true,
+      showRail: true,
+      filter: "all"
+    };
+
+    // Theme palettes for inline SVGs
+    function getPalette() {
+      if (state.theme === "light") {
+        return {
+          bg: "#ffffff",
+          surface: "#f4f5f7",
+          surface2: "#ebedf1",
+          gridLine: "rgba(15, 23, 42, 0.08)",
+          gridLineSoft: "rgba(15, 23, 42, 0.045)",
+          border: "rgba(15, 23, 42, 0.11)",
+          text: "#111827",
+          text2: "#4b5563",
+          text3: "#858d9d",
+          weekendBg: "rgba(15, 23, 42, 0.025)",
+          todayBg: "rgba(229, 72, 77, 0.10)",
+          todayRing: "#e5484d",
+          coral: "#e5484d",
+          coralSoft: "rgba(229, 72, 77, 0.13)",
+          coralBorder: "rgba(229, 72, 77, 0.42)",
+          blue: "#2563eb",
+          blueSoft: "rgba(37, 99, 235, 0.12)",
+          blueBorder: "rgba(37, 99, 235, 0.38)",
+          indigo: "#4f46e5",
+          indigoSoft: "rgba(79, 70, 229, 0.12)",
+          indigoBorder: "rgba(79, 70, 229, 0.38)",
+          emerald: "#059669",
+          emeraldSoft: "rgba(5, 150, 105, 0.12)",
+          emeraldBorder: "rgba(5, 150, 105, 0.38)",
+          amber: "#d97706",
+          amberSoft: "rgba(217, 119, 6, 0.14)",
+          amberBorder: "rgba(217, 119, 6, 0.45)",
+          purple: "#7c3aed",
+          purpleSoft: "rgba(124, 58, 237, 0.12)",
+          purpleBorder: "rgba(124, 58, 237, 0.38)",
+          ghostBg: "rgba(15, 23, 42, 0.055)",
+          ghostBorder: "rgba(15, 23, 42, 0.11)",
+          ghostText: "#6b7280",
+          nightBg: "rgba(30, 41, 59, 0.06)"
+        };
+      }
+      return {
+        bg: "#16171b",
+        surface: "#1e2026",
+        surface2: "#262932",
+        gridLine: "rgba(255, 255, 255, 0.08)",
+        gridLineSoft: "rgba(255, 255, 255, 0.04)",
+        border: "rgba(255, 255, 255, 0.10)",
+        text: "#f3f4f6",
+        text2: "#a1a8b8",
+        text3: "#687082",
+        weekendBg: "rgba(255, 255, 255, 0.02)",
+        todayBg: "rgba(255, 99, 99, 0.14)",
+        todayRing: "#ff6363",
+        coral: "#ff6363",
+        coralSoft: "rgba(255, 99, 99, 0.16)",
+        coralBorder: "rgba(255, 99, 99, 0.50)",
+        blue: "#60a5fa",
+        blueSoft: "rgba(96, 165, 250, 0.17)",
+        blueBorder: "rgba(96, 165, 250, 0.48)",
+        indigo: "#818cf8",
+        indigoSoft: "rgba(129, 140, 248, 0.17)",
+        indigoBorder: "rgba(129, 140, 248, 0.48)",
+        emerald: "#34d399",
+        emeraldSoft: "rgba(52, 211, 153, 0.16)",
+        emeraldBorder: "rgba(52, 211, 153, 0.45)",
+        amber: "#fbbf24",
+        amberSoft: "rgba(251, 191, 36, 0.16)",
+        amberBorder: "rgba(251, 191, 36, 0.48)",
+        purple: "#c084fc",
+        purpleSoft: "rgba(192, 132, 252, 0.16)",
+        purpleBorder: "rgba(192, 132, 252, 0.48)",
+        ghostBg: "rgba(255, 255, 255, 0.055)",
+        ghostBorder: "rgba(255, 255, 255, 0.10)",
+        ghostText: "#8a92a4",
+        nightBg: "rgba(129, 140, 248, 0.05)"
+      };
+    }
+
+    function esc(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // Helper: Build accurate calendar matrix for any year/month (0-indexed month)
+    // Monday-first or Sunday-first (let's use Sun-Sat standard macOS Calendar layout)
+    function getMonthCells(year, month) {
+      const firstDow = new Date(year, month, 1).getDay(); // 0=Sun
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const prevMonthDays = new Date(year, month, 0).getDate();
+      const cells = [];
+      for (let i = firstDow - 1; i >= 0; i--) {
+        cells.push({ day: prevMonthDays - i, inMonth: false });
+      }
+      for (let d = 1; d <= daysInMonth; d++) {
+        cells.push({ day: d, inMonth: true });
+      }
+      while (cells.length % 7 !== 0) {
+        cells.push({ day: cells.length - firstDow - daysInMonth + 1, inMonth: false });
+      }
+      return cells;
+    }
+
+    // Shared SVG wrapper
+    function svgWrap(w, h, inner) {
+      const p = getPalette();
+      return `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif">
+        <rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="12" fill="${p.bg}" stroke="${p.border}"/>
+        ${inner}
+      </svg>`;
+    }
+
+    // Shared header band inside SVG
+    function svgTopBar(w, title, subtitle, badgeText, accentColor, accentSoft, accentBorder) {
+      const p = getPalette();
+      const badgeW = Math.max(76, badgeText.length * 6.8 + 20);
+      return `
+        <circle cx="24" cy="28" r="5" fill="${accentColor}"/>
+        <text x="38" y="32" fill="${p.text}" font-size="14.5" font-weight="650" letter-spacing="-0.2">${esc(title)}</text>
+        <text x="38" y="49" fill="${p.text2}" font-size="11.5">${esc(subtitle)}</text>
+        <rect x="${w - badgeW - 18}" y="17" width="${badgeW}" height="24" rx="12" fill="${accentSoft}" stroke="${accentBorder}"/>
+        <text x="${w - badgeW / 2 - 18}" y="33" text-anchor="middle" fill="${accentColor}" font-size="11" font-weight="620">${esc(badgeText)}</text>
+        <line x1="18" y1="62" x2="${w - 18}" y2="62" stroke="${p.gridLine}"/>
+      `;
+    }
+
+    // =========================================================================
+    // 12 VISUALIZATION RENDERERS
+    // =========================================================================
+
+    // 1. Same-Day / Imminent Live Timeline
+    function vizSameDay(ctx) {
+      const p = getPalette();
+      const W = 560, H = 290;
+      const top = svgTopBar(W, "Call Mom", "Today · Thu, Dec 10 · 2:00 – 2:30 PM", "In 2h 03m", p.emerald, p.emeraldSoft, p.emeraldBorder);
+
+      // Hours 11 AM to 5 PM
+      const hours = ["11 AM", "12 PM", "1 PM", "2 PM", "3 PM", "4 PM", "5 PM"];
+      const startY = 82, rowH = 31;
+      let lines = "";
+      hours.forEach((lbl, i) => {
+        const y = startY + i * rowH;
+        lines += `
+          <text x="58" y="${y + 4}" text-anchor="end" fill="${p.text3}" font-size="10.5" font-weight="500">${lbl}</text>
+          <line x1="72" y1="${y}" x2="${W - 20}" y2="${y}" stroke="${p.gridLineSoft}"/>
+        `;
+      });
+
+      // Helper: y for decimal hour (11.0 -> startY)
+      const yAt = (hr) => startY + (hr - 11) * rowH;
+
+      // Context existing events
+      let existing = "";
+      if (ctx) {
+        const yLunch1 = yAt(12), yLunch2 = yAt(13);
+        const yGym1 = yAt(16.25), yGym2 = yAt(17);
+        existing = `
+          <rect x="82" y="${yLunch1 + 2}" width="${W - 112}" height="${yLunch2 - yLunch1 - 4}" rx="8" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+          <circle cx="96" cy="${yLunch1 + 15}" r="3.5" fill="${p.text3}"/>
+          <text x="106" y="${yLunch1 + 19}" fill="${p.ghostText}" font-size="11.5" font-weight="500">Team Lunch · 12:00 – 1:00 PM</text>
+
+          <rect x="82" y="${yGym1 + 2}" width="${W - 112}" height="${yGym2 - yGym1 - 2}" rx="8" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+          <circle cx="96" cy="${yGym1 + 13}" r="3.5" fill="${p.text3}"/>
+          <text x="106" y="${yGym1 + 17}" fill="${p.ghostText}" font-size="11.5" font-weight="500">Gym · 4:15 – 5:15 PM</text>
+        `;
+      }
+
+      // NOW line at 11:57 AM (11.95)
+      const yNow = yAt(11.95);
+      const nowLine = `
+        <line x1="72" y1="${yNow}" x2="${W - 20}" y2="${yNow}" stroke="${p.coral}" stroke-width="1.5"/>
+        <circle cx="72" cy="${yNow}" r="3.5" fill="${p.coral}"/>
+        <rect x="${W - 92}" y="${yNow - 9}" width="72" height="18" rx="9" fill="${p.coral}"/>
+        <text x="${W - 56}" y="${yNow + 3.5}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">NOW 11:57</text>
+      `;
+
+      // New event: 2:00 – 2:30 PM (make visual min height crisp)
+      const yEv1 = yAt(14), yEvH = Math.max(28, (0.5) * rowH + 14);
+      const newEv = `
+        <rect x="82" y="${yEv1}" width="${W - 112}" height="${yEvH}" rx="9" fill="${p.emeraldSoft}" stroke="${p.emeraldBorder}" stroke-width="1.4"/>
+        <circle cx="97" cy="${yEv1 + 15}" r="4" fill="${p.emerald}"/>
+        <text x="108" y="${yEv1 + 19}" fill="${p.text}" font-size="12.5" font-weight="640">Call Mom</text>
+        <text x="${W - 42}" y="${yEv1 + 19}" text-anchor="end" fill="${p.emerald}" font-size="11" font-weight="600">2:00 – 2:30 PM · 30m</text>
+      `;
+
+      // Subtle countdown connector between NOW and 2:00 PM
+      const gapGuide = `
+        <line x1="76" y1="${yNow + 6}" x2="76" y2="${yEv1 - 4}" stroke="${p.emerald}" stroke-dasharray="2.5 3" stroke-opacity="0.55"/>
+      `;
+
+      return svgWrap(W, H, top + lines + existing + gapGuide + newEv + nowLine);
+    }
+
+    // 2. Within a Week (Timed) — 7-Day Week Time Grid
+    function vizWithinWeekTimed(ctx) {
+      const p = getPalette();
+      const W = 560, H = 290;
+      const top = svgTopBar(W, "Coffee with Sarah", "Tomorrow · Fri, Dec 11 · 2:30 – 3:15 PM", "Tomorrow", p.blue, p.blueSoft, p.blueBorder);
+
+      const days = [
+        { dow: "SUN", d: 6 },
+        { dow: "MON", d: 7 },
+        { dow: "TUE", d: 8 },
+        { dow: "WED", d: 9 },
+        { dow: "THU", d: 10, today: true },
+        { dow: "FRI", d: 11, target: true },
+        { dow: "SAT", d: 12 }
+      ];
+      const leftPad = 52, rightPad = 18;
+      const colW = (W - leftPad - rightPad) / 7;
+      const hdrY = 74, gridTop = 108, rowH = 29; // 12p..5p (6 lines)
+
+      let cols = "";
+      days.forEach((day, idx) => {
+        const x = leftPad + idx * colW;
+        if (day.target) {
+          cols += `<rect x="${x + 2}" y="${hdrY - 4}" width="${colW - 4}" height="${H - hdrY - 10}" rx="8" fill="${p.blueSoft}" fill-opacity="0.38"/>`;
+        } else if (day.dow === "SUN" || day.dow === "SAT") {
+          cols += `<rect x="${x + 2}" y="${gridTop}" width="${colW - 4}" height="${H - gridTop - 14}" rx="6" fill="${p.weekendBg}"/>`;
+        }
+
+        // Day header
+        cols += `<text x="${x + colW / 2}" y="${hdrY + 8}" text-anchor="middle" fill="${day.target ? p.blue : p.text3}" font-size="9.5" font-weight="650">${day.dow}</text>`;
+        if (day.today) {
+          cols += `<circle cx="${x + colW / 2}" cy="${hdrY + 22}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+          cols += `<text x="${x + colW / 2}" y="${hdrY + 26}" text-anchor="middle" fill="${p.coral}" font-size="11" font-weight="700">${day.d}</text>`;
+        } else if (day.target) {
+          cols += `<circle cx="${x + colW / 2}" cy="${hdrY + 22}" r="10" fill="${p.blue}"/>`;
+          cols += `<text x="${x + colW / 2}" y="${hdrY + 26}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${day.d}</text>`;
+        } else {
+          cols += `<text x="${x + colW / 2}" y="${hdrY + 26}" text-anchor="middle" fill="${p.text2}" font-size="11.5" font-weight="550">${day.d}</text>`;
+        }
+
+        if (idx > 0) {
+          cols += `<line x1="${x}" y1="${gridTop}" x2="${x}" y2="${H - 14}" stroke="${p.gridLineSoft}"/>`;
+        }
+      });
+
+      // Hour lines: 12 PM to 5 PM
+      let hours = "";
+      ["12p", "1p", "2p", "3p", "4p", "5p"].forEach((lbl, i) => {
+        const y = gridTop + i * rowH;
+        hours += `
+          <text x="${leftPad - 8}" y="${y + 4}" text-anchor="end" fill="${p.text3}" font-size="10">${lbl}</text>
+          <line x1="${leftPad}" y1="${y}" x2="${W - rightPad}" y2="${y}" stroke="${p.gridLineSoft}"/>
+        `;
+      });
+
+      const yAt = (hr) => gridTop + (hr - 12) * rowH;
+
+      // Context existing week events
+      let ghosts = "";
+      if (ctx) {
+        const items = [
+          { col: 1, s: 13, e: 14.5, t: "Sprint" },
+          { col: 2, s: 14, e: 15, t: "1:1" },
+          { col: 3, s: 12.5, e: 13.5, t: "Lunch" },
+          { col: 4, s: 12, e: 13, t: "Lunch" },
+          { col: 4, s: 15, e: 16.2, t: "Review" },
+          { col: 5, s: 12, e: 13, t: "Lunch" },
+          { col: 5, s: 16, e: 17, t: "Dentist" }
+        ];
+        items.forEach((it) => {
+          const x = leftPad + it.col * colW + 4;
+          const y = yAt(it.s) + 1;
+          const h = (it.e - it.s) * rowH - 2;
+          ghosts += `
+            <rect x="${x}" y="${y}" width="${colW - 8}" height="${h}" rx="5" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+            <text x="${x + 5}" y="${y + 13}" fill="${p.ghostText}" font-size="9.5" font-weight="500">${it.t}</text>
+          `;
+        });
+      }
+
+      // Target event on Fri (col 5): 2:30 – 3:15 PM
+      const fx = leftPad + 5 * colW + 3;
+      const fy = yAt(14.5);
+      const fh = Math.max(30, 0.75 * rowH + 8);
+      const targetEv = `
+        <rect x="${fx}" y="${fy}" width="${colW - 6}" height="${fh}" rx="6" fill="${p.blue}" fill-opacity="0.92"/>
+        <text x="${fx + 6}" y="${fy + 13}" fill="#ffffff" font-size="9.5" font-weight="700">Coffee</text>
+        <text x="${fx + 6}" y="${fy + 24}" fill="rgba(255,255,255,0.88)" font-size="8.5">2:30–3:15</text>
+      `;
+
+      return svgWrap(W, H, top + cols + hours + ghosts + targetEv);
+    }
+
+    // 3. Schedule Conflict / Overlap Alert
+    function vizConflict(ctx) {
+      const p = getPalette();
+      const W = 560, H = 290;
+      const top = svgTopBar(W, "Design Sync", "Fri, Dec 11 · 3:00 – 4:00 PM · Work", "30m Overlap", p.amber, p.amberSoft, p.amberBorder);
+
+      const startY = 86, rowH = 36;
+      const yAt = (hr) => startY + (hr - 13) * rowH; // 1 PM .. 5 PM
+      let lines = "";
+      ["1 PM", "2 PM", "3 PM", "4 PM", "5 PM"].forEach((lbl, i) => {
+        const y = startY + i * rowH;
+        lines += `
+          <text x="58" y="${y + 4}" text-anchor="end" fill="${p.text3}" font-size="10.5">${lbl}</text>
+          <line x1="72" y1="${y}" x2="${W - 20}" y2="${y}" stroke="${p.gridLineSoft}"/>
+        `;
+      });
+
+      // Hatch pattern for conflict zone
+      const patId = `conflict-hatch-${++svgUid}`;
+      const defs = `
+        <defs>
+          <pattern id="${patId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke="${p.amber}" stroke-width="2" stroke-opacity="0.35"/>
+          </pattern>
+        </defs>
+      `;
+
+      // Existing event: 1:1 with Alex 2:30 – 3:30 PM (left half)
+      const yEx1 = yAt(14.5), yEx2 = yAt(15.5);
+      const yNew1 = yAt(15), yNew2 = yAt(16);
+      const halfW = (W - 110) / 2 - 4;
+
+      const existingEv = `
+        <rect x="82" y="${yEx1}" width="${halfW}" height="${yEx2 - yEx1}" rx="8" fill="${p.ghostBg}" stroke="${p.ghostBorder}" stroke-width="1.2"/>
+        <circle cx="96" cy="${yEx1 + 14}" r="3.5" fill="${p.text3}"/>
+        <text x="106" y="${yEx1 + 18}" fill="${p.text2}" font-size="11.5" font-weight="600">1:1 with Alex</text>
+        <text x="96" y="${yEx1 + 31}" fill="${p.text3}" font-size="10">Existing · 2:30 – 3:30 PM</text>
+      `;
+
+      // Proposed event: Design Sync 3:00 – 4:00 PM (right half)
+      const rx = 82 + halfW + 8;
+      const newEv = `
+        <rect x="${rx}" y="${yNew1}" width="${halfW}" height="${yNew2 - yNew1}" rx="8" fill="${p.amberSoft}" stroke="${p.amberBorder}" stroke-width="1.5"/>
+        <circle cx="${rx + 14}" cy="${yNew1 + 14}" r="3.5" fill="${p.amber}"/>
+        <text x="${rx + 24}" y="${yNew1 + 18}" fill="${p.text}" font-size="11.5" font-weight="650">Design Sync (New)</text>
+        <text x="${rx + 14}" y="${yNew1 + 31}" fill="${p.amber}" font-size="10" font-weight="550">3:00 – 4:00 PM · 1h</text>
+      `;
+
+      // Overlap band across 3:00 – 3:30 PM
+      const overlapBand = `
+        <rect x="78" y="${yNew1}" width="${W - 102}" height="${yEx2 - yNew1}" rx="4" fill="url(#${patId})" pointer-events="none"/>
+        <rect x="${W - 178}" y="${H - 38}" width="158" height="24" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${W - 99}" y="${H - 22}" text-anchor="middle" fill="${p.text2}" font-size="10.5">Next free slot: 3:30 PM</text>
+      `;
+
+      // Optional quiet morning/evening context
+      const extraCtx = ctx ? `
+        <rect x="82" y="${yAt(13) + 2}" width="${W - 110}" height="${rowH - 8}" rx="7" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <text x="96" y="${yAt(13) + 20}" fill="${p.ghostText}" font-size="10.5">Lunch · 1:00 – 1:45 PM</text>
+      ` : "";
+
+      return svgWrap(W, H, defs + top + lines + extraCtx + existingEv + newEv + overlapBand);
+    }
+
+    // 4. Within a Week (All-Day) — Compact 7-Day Week Strip (no wasted hour grid)
+    function vizWithinWeekAllDay(ctx) {
+      const p = getPalette();
+      const W = 560, H = 260;
+      const top = svgTopBar(W, "Submit Q4 Review", "Sun, Dec 13, 2026 · All-day · Work", "In 3 days", p.coral, p.coralSoft, p.coralBorder);
+
+      const days = [
+        { dow: "THU", d: 10, today: true, busy: 3 },
+        { dow: "FRI", d: 11, busy: 4 },
+        { dow: "SAT", d: 12, busy: 1, wknd: true },
+        { dow: "SUN", d: 13, target: true, busy: 0, wknd: true },
+        { dow: "MON", d: 14, busy: 3 },
+        { dow: "TUE", d: 15, busy: 2 },
+        { dow: "WED", d: 16, busy: 4 }
+      ];
+
+      const pad = 20, gap = 8;
+      const cardW = (W - pad * 2 - gap * 6) / 7;
+      const cardY = 82, cardH = 110;
+
+      let cards = "";
+      days.forEach((day, i) => {
+        const x = pad + i * (cardW + gap);
+        const bg = day.target ? p.coralSoft : (day.today ? p.surface2 : p.surface);
+        const brd = day.target ? p.coralBorder : (day.today ? p.todayRing : p.border);
+        const bw = day.target ? 1.6 : 1;
+
+        cards += `
+          <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="${bg}" stroke="${brd}" stroke-width="${bw}"/>
+          <text x="${x + cardW / 2}" y="${cardY + 24}" text-anchor="middle" fill="${day.target ? p.coral : p.text3}" font-size="10" font-weight="650">${day.dow}</text>
+          <text x="${x + cardW / 2}" y="${cardY + 56}" text-anchor="middle" fill="${day.target ? p.text : p.text2}" font-size="22" font-weight="700">${day.d}</text>
+        `;
+
+        if (day.today) {
+          cards += `<text x="${x + cardW / 2}" y="${cardY + 75}" text-anchor="middle" fill="${p.coral}" font-size="9" font-weight="650">TODAY</text>`;
+        } else if (day.target) {
+          cards += `
+            <rect x="${x + 7}" y="${cardY + 69}" width="${cardW - 14}" height="18" rx="9" fill="${p.coral}"/>
+            <text x="${x + cardW / 2}" y="${cardY + 81}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="700">ALL DAY</text>
+          `;
+        }
+
+        // Busy indicator dots from EventKit
+        if (ctx && day.busy > 0) {
+          const dotSpan = (day.busy - 1) * 7;
+          for (let b = 0; b < day.busy; b++) {
+            const dx = x + cardW / 2 - dotSpan / 2 + b * 7;
+            cards += `<circle cx="${dx}" cy="${cardY + 96}" r="2.2" fill="${p.text3}" fill-opacity="0.7"/>`;
+          }
+        } else if (ctx && day.target) {
+          cards += `<text x="${x + cardW / 2}" y="${cardY + 100}" text-anchor="middle" fill="${p.coral}" font-size="8.5" font-weight="550">Open day</text>`;
+        }
+      });
+
+      // Bottom summary bar
+      const footerBar = `
+        <rect x="20" y="208" width="${W - 40}" height="34" rx="9" fill="${p.surface}" stroke="${p.border}"/>
+        <circle cx="36" cy="225" r="4" fill="${p.coral}"/>
+        <text x="48" y="229" fill="${p.text}" font-size="11.5" font-weight="560">All-day banner · Rolling 7-day window (Dec 10 – Dec 16)</text>
+      `;
+
+      return svgWrap(W, H, top + cards + footerBar);
+    }
+
+    // 5. Out of a Week — Target Month Calendar Grid
+    function vizTargetMonth(ctx) {
+      const p = getPalette();
+      const W = 560, H = 296;
+      const top = svgTopBar(W, "Dentist Appointment", "Thu, Jan 14, 2027 · 10:00 – 11:00 AM", "In 35 days", p.indigo, p.indigoSoft, p.indigoBorder);
+
+      // Left: Month calendar (Jan 2027), Right: Day & relative distance summary
+      const calX = 22, calY = 76, calW = 322;
+      const cells = getMonthCells(2027, 0); // Jan 2027
+      const cellW = calW / 7, cellH = 29;
+      const dows = ["S", "M", "T", "W", "T", "F", "S"];
+
+      let grid = `<text x="${calX}" y="${calY + 14}" fill="${p.text}" font-size="13" font-weight="650">January 2027</text>`;
+      dows.forEach((d, i) => {
+        grid += `<text x="${calX + i * cellW + cellW / 2}" y="${calY + 34}" text-anchor="middle" fill="${p.text3}" font-size="10" font-weight="600">${d}</text>`;
+      });
+
+      const busyJan = new Set([5, 8, 12, 14, 19, 22, 27]);
+      cells.forEach((c, idx) => {
+        const col = idx % 7, row = Math.floor(idx / 7);
+        const cx = calX + col * cellW + cellW / 2;
+        const cy = calY + 42 + row * cellH + cellH / 2;
+        const isTarget = c.inMonth && c.day === 14;
+
+        if (isTarget) {
+          grid += `<rect x="${cx - 15}" y="${cy - 12}" width="30" height="24" rx="8" fill="${p.indigo}"/>`;
+          grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">${c.day}</text>`;
+        } else {
+          grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.35}" font-size="11.5" font-weight="500">${c.day}</text>`;
+          if (ctx && c.inMonth && busyJan.has(c.day)) {
+            grid += `<circle cx="${cx}" cy="${cy + 11}" r="1.8" fill="${p.text3}" fill-opacity="0.7"/>`;
+          }
+        }
+      });
+
+      // Right info panel
+      const rx = 362, rw = W - rx - 20;
+      const rightPanel = `
+        <rect x="${rx}" y="${calY + 4}" width="${rw}" height="198" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${rx + 14}" y="${calY + 28}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
+        <text x="${rx + 14}" y="${calY + 52}" fill="${p.text}" font-size="18" font-weight="700">Thu, Jan 14</text>
+        <text x="${rx + 14}" y="${calY + 70}" fill="${p.indigo}" font-size="12" font-weight="600">10:00 – 11:00 AM</text>
+        <line x1="${rx + 14}" y1="${calY + 86}" x2="${rx + rw - 14}" y2="${calY + 86}" stroke="${p.gridLine}"/>
+
+        <text x="${rx + 14}" y="${calY + 106}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">DISTANCE</text>
+        <text x="${rx + 14}" y="${calY + 123}" fill="${p.text2}" font-size="11.5">5 weeks from today</text>
+        <line x1="${rx + 14}" y1="${calY + 138}" x2="${rx + rw - 14}" y2="${calY + 138}" stroke="${p.gridLine}" stroke-width="2"/>
+        <circle cx="${rx + 16}" cy="${calY + 138}" r="3.5" fill="${p.coral}"/>
+        <circle cx="${rx + rw - 16}" cy="${calY + 138}" r="4.5" fill="${p.indigo}"/>
+        <text x="${rx + 14}" y="${calY + 154}" fill="${p.text3}" font-size="9.5">Dec 10</text>
+        <text x="${rx + rw - 14}" y="${calY + 154}" text-anchor="end" fill="${p.indigo}" font-size="9.5" font-weight="600">Jan 14</text>
+
+        <text x="${rx + 14}" y="${calY + 184}" fill="${p.text2}" font-size="10.5">${ctx ? "1 other event that day (3p)" : "Calendar: Personal"}</text>
+      `;
+
+      return svgWrap(W, H, top + grid + rightPanel);
+    }
+
+    // 6. Multi-Day Range (Same Month) — Continuous Span Pill
+    function vizMultiDaySpan(ctx) {
+      const p = getPalette();
+      const W = 560, H = 296;
+      const top = svgTopBar(W, "Tokyo Trip", "Mon, Jan 18 – Sat, Jan 23, 2027 · All-day", "6 days", p.purple, p.purpleSoft, p.purpleBorder);
+
+      const calX = 24, calY = 76, calW = W - 48;
+      const cells = getMonthCells(2027, 0); // Jan 2027
+      const cellW = calW / 7, cellH = 31;
+      const dows = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+
+      let grid = `<text x="${calX}" y="${calY + 14}" fill="${p.text}" font-size="13" font-weight="650">January 2027</text>`;
+      grid += `<text x="${W - 24}" y="${calY + 14}" text-anchor="end" fill="${p.purple}" font-size="11.5" font-weight="600">Jan 18 → Jan 23 (Mon–Sat)</text>`;
+
+      dows.forEach((d, i) => {
+        grid += `<text x="${calX + i * cellW + cellW / 2}" y="${calY + 34}" text-anchor="middle" fill="${p.text3}" font-size="9.5" font-weight="650">${d}</text>`;
+      });
+
+      // Find Jan 18..23 cells (in Jan 2027: Jan 1 is Fri, so row 3 is Sun 17 .. Sat 23!)
+      // Mon 18 is col 1, Sat 23 is col 6 — continuous single-row bar!
+      const barRow = 2; // let's verify dynamically from cells!
+      const idx18 = cells.findIndex(c => c.inMonth && c.day === 18);
+      const idx23 = cells.findIndex(c => c.inMonth && c.day === 23);
+      const r18 = Math.floor(idx18 / 7), c18 = idx18 % 7;
+      const c23 = idx23 % 7;
+
+      const spanX = calX + c18 * cellW + 5;
+      const spanW = (c23 - c18 + 1) * cellW - 10;
+      const spanY = calY + 42 + r18 * cellH + 3;
+
+      // Span highlight bar behind dates
+      const spanBar = `
+        <rect x="${spanX}" y="${spanY}" width="${spanW}" height="${cellH - 6}" rx="12" fill="${p.purpleSoft}" stroke="${p.purpleBorder}" stroke-width="1.4"/>
+        <circle cx="${calX + c18 * cellW + cellW / 2}" cy="${spanY + (cellH - 6) / 2}" r="11" fill="${p.purple}"/>
+        <circle cx="${calX + c23 * cellW + cellW / 2}" cy="${spanY + (cellH - 6) / 2}" r="11" fill="${p.purple}"/>
+      `;
+
+      let nums = "";
+      cells.forEach((c, idx) => {
+        const col = idx % 7, row = Math.floor(idx / 7);
+        const cx = calX + col * cellW + cellW / 2;
+        const cy = calY + 42 + row * cellH + cellH / 2;
+        const isEnd = c.inMonth && (c.day === 18 || c.day === 23);
+        const isMid = c.inMonth && c.day > 18 && c.day < 23;
+
+        nums += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${isEnd ? "#ffffff" : (isMid ? p.text : (c.inMonth ? p.text2 : p.text3))}" fill-opacity="${c.inMonth ? 1 : 0.3}" font-size="12" font-weight="${isEnd || isMid ? 700 : 500}">${c.day}</text>`;
+      });
+
+      // Context pill if another event falls inside trip!
+      const ctxNote = ctx ? `
+        <rect x="24" y="${H - 36}" width="${W - 48}" height="24" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+        <circle cx="38" cy="${H - 24}" r="3.5" fill="${p.amber}"/>
+        <text x="48" y="${H - 20}" fill="${p.text2}" font-size="11">Heads up: 2 existing Work meetings fall during Jan 18–23</text>
+      ` : "";
+
+      return svgWrap(W, H, top + grid + spanBar + nums + ctxNote);
+    }
+
+    // 7. Cross-Month Range (Dec 29, 2026 – Jan 4, 2027)
+    function vizCrossMonth(ctx) {
+      const p = getPalette();
+      const W = 560, H = 296;
+      const top = svgTopBar(W, "Holiday Break", "Tue, Dec 29, 2026 – Mon, Jan 4, 2027 · All-day", "7 days · 2 months", p.coral, p.coralSoft, p.coralBorder);
+
+      function renderMiniMonth(x0, y0, title, year, month, highlightFn, todayDay) {
+        const w = 236, cellW = w / 7, cellH = 26;
+        const cells = getMonthCells(year, month);
+        let out = `
+          <rect x="${x0}" y="${y0}" width="${w}" height="196" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+          <text x="${x0 + 12}" y="${y0 + 22}" fill="${p.text}" font-size="12" font-weight="650">${title}</text>
+        `;
+        ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
+          out += `<text x="${x0 + 8 + i * ((w - 16) / 7) + (w - 16) / 14}" y="${y0 + 40}" text-anchor="middle" fill="${p.text3}" font-size="9" font-weight="600">${d}</text>`;
+        });
+
+        const innerW = w - 16;
+        const cw = innerW / 7;
+
+        // First draw span strips row by row
+        const rows = cells.length / 7;
+        for (let r = 0; r < rows; r++) {
+          let runStart = -1;
+          for (let c = 0; c <= 7; c++) {
+            const cell = c < 7 ? cells[r * 7 + c] : null;
+            const on = cell && cell.inMonth && highlightFn(cell.day);
+            if (on && runStart === -1) runStart = c;
+            if ((!on || c === 7) && runStart !== -1) {
+              const rx = x0 + 8 + runStart * cw + 2;
+              const rw = (c - runStart) * cw - 4;
+              const ry = y0 + 46 + r * cellH + 3;
+              out += `<rect x="${rx}" y="${ry}" width="${rw}" height="${cellH - 6}" rx="9" fill="${p.coralSoft}" stroke="${p.coralBorder}"/>`;
+              runStart = -1;
+            }
+          }
+        }
+
+        cells.forEach((cell, idx) => {
+          const col = idx % 7, row = Math.floor(idx / 7);
+          const cx = x0 + 8 + col * cw + cw / 2;
+          const cy = y0 + 46 + row * cellH + cellH / 2;
+          const on = cell.inMonth && highlightFn(cell.day);
+          const isToday = cell.inMonth && cell.day === todayDay;
+
+          if (isToday) {
+            out += `<circle cx="${cx}" cy="${cy}" r="9" fill="none" stroke="${p.text3}" stroke-dasharray="2 2"/>`;
+          }
+          if (on && (cell.day === 29 || cell.day === 4)) {
+            out += `<circle cx="${cx}" cy="${cy}" r="9.5" fill="${p.coral}"/>`;
+          }
+          const fill = (on && (cell.day === 29 || cell.day === 4)) ? "#ffffff" : (on ? p.text : (cell.inMonth ? p.text2 : p.text3));
+          out += `<text x="${cx}" y="${cy + 3.5}" text-anchor="middle" fill="${fill}" fill-opacity="${cell.inMonth ? 1 : 0.25}" font-size="10.5" font-weight="${on ? 700 : 500}">${cell.day}</text>`;
+        });
+        return out;
+      }
+
+      const leftM = renderMiniMonth(20, 78, "December 2026", 2026, 11, (d) => d >= 29, 10);
+      const rightM = renderMiniMonth(W - 256, 78, "January 2027", 2027, 0, (d) => d <= 4, -1);
+
+      // Center bridge arrow across year boundary
+      const bridge = `
+        <path d="M261 176 H297" stroke="${p.coral}" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M291 171 L297 176 L291 181" fill="none" stroke="${p.coral}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="280" y="164" text-anchor="middle" fill="${p.text3}" font-size="9" font-weight="650">2027</text>
+      `;
+
+      return svgWrap(W, H, top + leftM + rightM + bridge);
+    }
+
+    // 8. Far-Out Date (8 Months / Next Year) — 12-Month Horizon + Target Month Zoom
+    function vizFarOut(ctx) {
+      const p = getPalette();
+      const W = 560, H = 304;
+      const top = svgTopBar(W, "Passport Renewal", "Thu, Aug 12, 2027 · All-day · Personal", "In 8 months", p.blue, p.blueSoft, p.blueBorder);
+
+      // Top 12-month horizon strip (Dec '26 -> Nov '27)
+      const months = [
+        { l: "Dec", y: "'26", now: true },
+        { l: "Jan", y: "'27" },
+        { l: "Feb" }, { l: "Mar" }, { l: "Apr" }, { l: "May" }, { l: "Jun" }, { l: "Jul" },
+        { l: "Aug", target: true },
+        { l: "Sep" }, { l: "Oct" }, { l: "Nov" }
+      ];
+      const sx = 20, sy = 76, sw = W - 40, gap = 4;
+      const mw = (sw - gap * 11) / 12;
+
+      let strip = "";
+      months.forEach((m, i) => {
+        const x = sx + i * (mw + gap);
+        const fill = m.target ? p.blue : (m.now ? p.todayBg : (i > 0 && i < 8 ? p.blueSoft : p.surface));
+        const brd = m.target ? p.blue : (m.now ? p.todayRing : p.border);
+        const tc = m.target ? "#ffffff" : (m.now ? p.coral : p.text2);
+        strip += `
+          <rect x="${x}" y="${sy}" width="${mw}" height="32" rx="7" fill="${fill}" fill-opacity="${i > 0 && i < 8 ? 0.45 : 1}" stroke="${brd}"/>
+          <text x="${x + mw / 2}" y="${sy + 15}" text-anchor="middle" fill="${tc}" font-size="9.5" font-weight="650">${m.l}</text>
+          <text x="${x + mw / 2}" y="${sy + 26}" text-anchor="middle" fill="${m.target ? "rgba(255,255,255,0.85)" : p.text3}" font-size="8">${m.y || (m.target ? "'27" : "")}</text>
+        `;
+      });
+
+      // Zoomed August 2027 calendar below
+      const calX = 22, calY = 124, calW = 310;
+      const cells = getMonthCells(2027, 7); // Aug 2027
+      const cellW = calW / 7, cellH = 26;
+      let grid = `<text x="${calX}" y="${calY + 12}" fill="${p.text}" font-size="12.5" font-weight="650">August 2027</text>`;
+      ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
+        grid += `<text x="${calX + i * cellW + cellW / 2}" y="${calY + 30}" text-anchor="middle" fill="${p.text3}" font-size="9.5" font-weight="600">${d}</text>`;
+      });
+
+      cells.forEach((c, idx) => {
+        const col = idx % 7, row = Math.floor(idx / 7);
+        const cx = calX + col * cellW + cellW / 2;
+        const cy = calY + 38 + row * cellH + cellH / 2;
+        const isTarget = c.inMonth && c.day === 12;
+        if (isTarget) {
+          grid += `<rect x="${cx - 14}" y="${cy - 10}" width="28" height="21" rx="7" fill="${p.blue}"/>`;
+          grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${c.day}</text>`;
+        } else {
+          grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.25}" font-size="11">${c.day}</text>`;
+        }
+      });
+
+      // Right year-guard callout
+      const rx = 350, rw = W - rx - 20;
+      const guard = `
+        <rect x="${rx}" y="${calY + 2}" width="${rw}" height="156" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${rx + 14}" y="${calY + 24}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">NEXT YEAR CHECK</text>
+        <text x="${rx + 14}" y="${calY + 52}" fill="${p.blue}" font-size="26" font-weight="750" letter-spacing="-0.8">2027</text>
+        <text x="${rx + 14}" y="${calY + 72}" fill="${p.text}" font-size="12" font-weight="600">Thursday, Aug 12</text>
+        <text x="${rx + 14}" y="${calY + 90}" fill="${p.text2}" font-size="11">245 days from today</text>
+        <line x1="${rx + 14}" y1="${calY + 108}" x2="${rx + rw - 14}" y2="${calY + 108}" stroke="${p.gridLine}"/>
+        <text x="${rx + 14}" y="${calY + 128}" fill="${p.text3}" font-size="10.5">Reminder suggested:</text>
+        <text x="${rx + 14}" y="${calY + 144}" fill="${p.text2}" font-size="10.5" font-weight="550">1 week before (Aug 5)</text>
+      `;
+
+      return svgWrap(W, H, top + strip + grid + guard);
+    }
+
+    // 9. Overnight / Cross-Midnight Event
+    function vizOvernight(ctx) {
+      const p = getPalette();
+      const W = 560, H = 266;
+      const top = svgTopBar(W, "Red-Eye Flight to London", "Fri Dec 11, 10:30 PM → Sat Dec 12, 6:15 AM", "7h 45m · Overnight", p.indigo, p.indigoSoft, p.indigoBorder);
+
+      // Horizontal 2-day evening->morning timeline: 8 PM Fri -> 8 AM Sat (12 hours)
+      const tx = 26, tw = W - 52, ty = 120, th = 76;
+      const midX = tx + (4 / 12) * tw; // 12:00 AM is 4 hours after 8 PM
+
+      // Night backdrop + Midnight divider
+      const backdrop = `
+        <rect x="${tx}" y="${ty}" width="${tw}" height="${th}" rx="12" fill="${p.nightBg}" stroke="${p.border}"/>
+        <line x1="${midX}" y1="${ty - 24}" x2="${midX}" y2="${ty + th + 24}" stroke="${p.indigo}" stroke-dasharray="4 4" stroke-opacity="0.7"/>
+        <rect x="${midX - 44}" y="${ty - 32}" width="88" height="20" rx="10" fill="${p.surface2}" stroke="${p.border}"/>
+        <text x="${midX}" y="${ty - 19}" text-anchor="middle" fill="${p.text2}" font-size="9.5" font-weight="650">12:00 AM · SAT</text>
+
+        <text x="${tx + 10}" y="${ty - 10}" fill="${p.text2}" font-size="11" font-weight="650">FRI, DEC 11</text>
+        <text x="${tx + tw - 10}" y="${ty - 10}" text-anchor="end" fill="${p.text2}" font-size="11" font-weight="650">SAT, DEC 12</text>
+      `;
+
+      // Hour ticks: 8p, 10p, 12a, 2a, 4a, 6a, 8a
+      let ticks = "";
+      ["8 PM", "10 PM", "12 AM", "2 AM", "4 AM", "6 AM", "8 AM"].forEach((lbl, i) => {
+        const x = tx + (i * 2 / 12) * tw;
+        ticks += `
+          <line x1="${x}" y1="${ty}" x2="${x}" y2="${ty + th}" stroke="${p.gridLineSoft}"/>
+          <text x="${x}" y="${ty + th + 18}" text-anchor="middle" fill="${p.text3}" font-size="9.5">${lbl}</text>
+        `;
+      });
+
+      // Flight bar: 10:30 PM (2.5h) to 6:15 AM (10.25h)
+      const x1 = tx + (2.5 / 12) * tw;
+      const x2 = tx + (10.25 / 12) * tw;
+      const bar = `
+        <rect x="${x1}" y="${ty + 15}" width="${x2 - x1}" height="46" rx="11" fill="${p.indigoSoft}" stroke="${p.indigoBorder}" stroke-width="1.6"/>
+        <circle cx="${x1 + 14}" cy="${ty + 38}" r="4.5" fill="${p.indigo}"/>
+        <circle cx="${x2 - 14}" cy="${ty + 38}" r="4.5" fill="${p.indigo}"/>
+        <text x="${(x1 + x2) / 2}" y="${ty + 34}" text-anchor="middle" fill="${p.text}" font-size="12.5" font-weight="650">Red-Eye Flight to London</text>
+        <text x="${(x1 + x2) / 2}" y="${ty + 50}" text-anchor="middle" fill="${p.indigo}" font-size="10.5" font-weight="600">10:30 PM Fri  →  6:15 AM Sat</text>
+      `;
+
+      // Optional pre-flight context
+      const ctxBar = ctx ? `
+        <rect x="${tx + 4}" y="${ty + 22}" width="${x1 - tx - 10}" height="32" rx="7" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <text x="${tx + 12}" y="${ty + 42}" fill="${p.ghostText}" font-size="9.5">Airport check-in</text>
+      ` : "";
+
+      return svgWrap(W, H, top + backdrop + ticks + ctxBar + bar);
+    }
+
+    // 10. Recurring Pattern — Cadence Matrix
+    function vizRecurring(ctx) {
+      const p = getPalette();
+      const W = 560, H = 296;
+      const top = svgTopBar(W, "Team Standup", "Every Tue & Thu · 9:30 – 9:45 AM · Starts Dec 15", "Weekly · 2×", p.emerald, p.emeraldSoft, p.emeraldBorder);
+
+      // Left: Weekday pattern strip + summary; Right: 4-week occurrence matrix
+      const lx = 22, ly = 80, lw = 212;
+      const wkDays = ["S", "M", "T", "W", "T", "F", "S"];
+      const activeIdx = new Set([2, 4]); // Tue, Thu
+
+      let left = `
+        <rect x="${lx}" y="${ly}" width="${lw}" height="194" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${lx + 14}" y="${ly + 24}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">CADENCE</text>
+      `;
+      wkDays.forEach((d, i) => {
+        const bx = lx + 14 + i * 27;
+        const on = activeIdx.has(i);
+        left += `
+          <rect x="${bx}" y="${ly + 36}" width="22" height="26" rx="7" fill="${on ? p.emerald : p.surface2}" stroke="${on ? p.emerald : p.border}"/>
+          <text x="${bx + 11}" y="${ly + 53}" text-anchor="middle" fill="${on ? "#ffffff" : p.text3}" font-size="10.5" font-weight="700">${d}</text>
+        `;
+      });
+
+      left += `
+        <line x1="${lx + 14}" y1="${ly + 78}" x2="${lx + lw - 14}" y2="${ly + 78}" stroke="${p.gridLine}"/>
+        <text x="${lx + 14}" y="${ly + 98}" fill="${p.text3}" font-size="9.5" font-weight="650">FIRST OCCURRENCE</text>
+        <text x="${lx + 14}" y="${ly + 117}" fill="${p.text}" font-size="13" font-weight="650">Tue, Dec 15, 2026</text>
+        <text x="${lx + 14}" y="${ly + 134}" fill="${p.emerald}" font-size="11.5" font-weight="600">9:30 – 9:45 AM (15m)</text>
+        <text x="${lx + 14}" y="${ly + 162}" fill="${p.text3}" font-size="10.5">Repeats indefinitely</text>
+        <text x="${lx + 14}" y="${ly + 178}" fill="${p.text3}" font-size="10.5">Next 4 wks: 8 instances</text>
+      `;
+
+      // Right: 4-week rolling calendar matrix (Dec 13 – Jan 9)
+      const rx = 250, rw = W - rx - 20;
+      const cw = (rw - 24) / 7, ch = 31;
+      let right = `
+        <rect x="${rx}" y="${ly}" width="${rw}" height="194" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${rx + 14}" y="${ly + 24}" fill="${p.text}" font-size="11.5" font-weight="650">Next 4 Weeks (Dec 13 – Jan 9)</text>
+      `;
+      wkDays.forEach((d, i) => {
+        right += `<text x="${rx + 12 + i * cw + cw / 2}" y="${ly + 45}" text-anchor="middle" fill="${activeIdx.has(i) ? p.emerald : p.text3}" font-size="9.5" font-weight="650">${d}</text>`;
+      });
+
+      const start = new Date(2026, 11, 13); // Sun Dec 13
+      for (let i = 0; i < 28; i++) {
+        const dt = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+        const col = i % 7, row = Math.floor(i / 7);
+        const cx = rx + 12 + col * cw + cw / 2;
+        const cy = ly + 56 + row * ch + ch / 2;
+        const isFirst = dt.getMonth() === 11 && dt.getDate() === 15;
+        const isRecur = activeIdx.has(col) && (dt >= new Date(2026, 11, 15));
+
+        if (isFirst) {
+          right += `<rect x="${cx - 13}" y="${cy - 11}" width="26" height="22" rx="7" fill="${p.emerald}"/>`;
+          right += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${dt.getDate()}</text>`;
+        } else if (isRecur) {
+          right += `<rect x="${cx - 13}" y="${cy - 11}" width="26" height="22" rx="7" fill="${p.emeraldSoft}" stroke="${p.emeraldBorder}"/>`;
+          right += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${p.emerald}" font-size="11" font-weight="650">${dt.getDate()}</text>`;
+        } else {
+          right += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${p.text3}" font-size="10.5">${dt.getDate()}</text>`;
+        }
+      }
+
+      return svgWrap(W, H, top + left + right);
+    }
+
+    // 11. Cross-Timezone Date Shift Callout
+    function vizTimezone(ctx) {
+      const p = getPalette();
+      const W = 560, H = 268;
+      const top = svgTopBar(W, "Investor Call (PST → Local)", "Input: \"Mon 9am PST\" · Converted to your timezone", "+1 Day Shift", p.amber, p.amberSoft, p.amberBorder);
+
+      // Two aligned timezone cards side-by-side with conversion bridge
+      const cardY = 82, cardH = 128, cardW = 228;
+      const leftCard = `
+        <rect x="20" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="36" y="${cardY + 24}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">REMOTE · SAN FRANCISCO (PST)</text>
+        <text x="36" y="${cardY + 56}" fill="${p.text}" font-size="22" font-weight="700">9:00 AM</text>
+        <text x="36" y="${cardY + 76}" fill="${p.text2}" font-size="12" font-weight="550">Mon, Dec 14, 2026</text>
+        <rect x="36" y="${cardY + 92}" width="92" height="20" rx="6" fill="${p.surface2}"/>
+        <text x="82" y="${cardY + 106}" text-anchor="middle" fill="${p.text2}" font-size="10">UTC −8:00</text>
+      `;
+
+      const rx = W - cardW - 20;
+      const rightCard = `
+        <rect x="${rx}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="${p.amberSoft}" stroke="${p.amberBorder}" stroke-width="1.5"/>
+        <text x="${rx + 16}" y="${cardY + 24}" fill="${p.amber}" font-size="9.5" font-weight="700" letter-spacing="0.5">YOUR CALENDAR · LOCAL (SGT)</text>
+        <text x="${rx + 16}" y="${cardY + 56}" fill="${p.text}" font-size="22" font-weight="700">1:00 AM</text>
+        <text x="${rx + 16}" y="${cardY + 76}" fill="${p.text}" font-size="12" font-weight="620">Tue, Dec 15, 2026</text>
+        <rect x="${rx + 16}" y="${cardY + 92}" width="112" height="20" rx="6" fill="${p.amber}"/>
+        <text x="${rx + 72}" y="${cardY + 106}" text-anchor="middle" fill="#111827" font-size="10" font-weight="700">UTC +8 · Next Day</text>
+      `;
+
+      // Bridge
+      const bridge = `
+        <line x1="254" y1="${cardY + 64}" x2="304" y2="${cardY + 64}" stroke="${p.amber}" stroke-width="1.8"/>
+        <path d="M298 59 L304 64 L298 69" fill="none" stroke="${p.amber}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="280" y="${cardY + 52}" text-anchor="middle" fill="${p.amber}" font-size="10" font-weight="700">+16h</text>
+      `;
+
+      const bottomNote = `
+        <rect x="20" y="224" width="${W - 40}" height="28" rx="8" fill="${p.surface}" stroke="${p.border}"/>
+        <circle cx="34" cy="238" r="3.5" fill="${p.amber}"/>
+        <text x="45" y="242" fill="${p.text2}" font-size="11">Late-night alert: 1:00 AM local falls on Tuesday morning, not Monday.</text>
+      `;
+
+      return svgWrap(W, H, top + leftCard + rightCard + bridge + bottomNote);
+    }
+
+    // 12. Ambiguous Phrase ("next Friday") — One-Key Disambiguation
+    function vizAmbiguous(ctx) {
+      const p = getPalette();
+      const W = 560, H = 282;
+      const top = svgTopBar(W, "Dinner with Mike", "Input: \"next Friday at 7pm\" · Fri, Dec 18 · 7:00 PM", "2 Fridays", p.purple, p.purpleSoft, p.purpleBorder);
+
+      // 2-week strip (Dec 7 – Dec 20 + Dec 21 – Dec 27) showing Today (Thu 10), tomorrow (Fri 11), Chosen (Fri 18), Alt (Fri 25)
+      const start = new Date(2026, 11, 6); // Sun Dec 6 (3 weeks = 21 days to Dec 26)
+      const pad = 22, w = W - pad * 2;
+      const cw = w / 7, ch = 44;
+      const y0 = 76;
+
+      let grid = "";
+      ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"].forEach((d, i) => {
+        grid += `<text x="${pad + i * cw + cw / 2}" y="${y0 + 12}" text-anchor="middle" fill="${i === 5 ? p.purple : p.text3}" font-size="9.5" font-weight="650">${d}</text>`;
+      });
+
+      for (let i = 0; i < 21; i++) {
+        const dt = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+        const day = dt.getDate();
+        const col = i % 7, row = Math.floor(i / 7);
+        const x = pad + col * cw + 3;
+        const y = y0 + 22 + row * ch;
+        const isToday = day === 10;
+        const isTomorrowFri = day === 11;
+        const isChosen = day === 18;
+        const isAlt = day === 25;
+
+        let fill = p.surface, brd = p.border, dash = "";
+        if (isChosen) { fill = p.purple; brd = p.purple; }
+        else if (isAlt || isTomorrowFri) { fill = p.purpleSoft; brd = p.purpleBorder; dash = 'stroke-dasharray="3 2.5"'; }
+        else if (isToday) { fill = p.todayBg; brd = p.todayRing; }
+
+        grid += `<rect x="${x}" y="${y}" width="${cw - 6}" height="${ch - 6}" rx="9" fill="${fill}" fill-opacity="${isAlt || isTomorrowFri ? 0.45 : 1}" stroke="${brd}" ${dash}/>`;
+        grid += `<text x="${x + (cw - 6) / 2}" y="${y + 18}" text-anchor="middle" fill="${isChosen ? "#ffffff" : (isToday ? p.coral : p.text)}" font-size="13" font-weight="${isChosen || isToday ? 700 : 550}">${day}</text>`;
+
+        if (isToday) {
+          grid += `<text x="${x + (cw - 6) / 2}" y="${y + 30}" text-anchor="middle" fill="${p.coral}" font-size="8" font-weight="700">TODAY</text>`;
+        } else if (isTomorrowFri) {
+          grid += `<text x="${x + (cw - 6) / 2}" y="${y + 30}" text-anchor="middle" fill="${p.purple}" font-size="8" font-weight="650">⌘← This Fri</text>`;
+        } else if (isChosen) {
+          grid += `<text x="${x + (cw - 6) / 2}" y="${y + 30}" text-anchor="middle" fill="rgba(255,255,255,0.92)" font-size="8" font-weight="700">7:00 PM</text>`;
+        } else if (isAlt) {
+          grid += `<text x="${x + (cw - 6) / 2}" y="${y + 30}" text-anchor="middle" fill="${p.purple}" font-size="8" font-weight="650">⌘→ Dec 25</text>`;
+        }
+      }
+
+      const hint = `
+        <rect x="22" y="${H - 36}" width="${W - 44}" height="24" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="34" y="${H - 20}" fill="${p.text2}" font-size="10.5">No text editing needed — press ⌘← or ⌘→ to hop between Fridays before hitting Enter.</text>
+      `;
+
+      return svgWrap(W, H, top + grid + hint);
+    }
+
+    // =========================================================================
+    // SCENARIO DEFINITIONS
+    // =========================================================================
+    const scenarios = [
+      {
+        id: 1,
+        category: "near",
+        catLabel: "WITHIN A WEEK · SAME DAY",
+        catColor: "#34d399",
+        title: "1. Same-Day Live Timeline",
+        prompt: "\"Call Mom at 2pm\"",
+        rule: "deltaDays === 0 && !isAllDay",
+        why: "Anchors the event against a live NOW marker and your remaining afternoon so you immediately see the 2-hour buffer.",
+        render: vizSameDay,
+        rail: [
+          { k: "When", v: "Today, 2:00 – 2:30 PM" },
+          { k: "Duration", v: "30 minutes" },
+          { k: "Calendar", v: "Personal", dot: "#34d399" },
+          { k: "Conflicts", v: "None (2h free before)" }
+        ],
+        primaryAction: "Add to Personal"
+      },
+      {
+        id: 2,
+        category: "near",
+        catLabel: "WITHIN A WEEK · TIMED",
+        catColor: "#60a5fa",
+        title: "2. 7-Day Week Time-Grid",
+        prompt: "\"Coffee with Sarah tomorrow at 2:30pm for 45m\"",
+        rule: "1 <= deltaDays <= 6 && !isAllDay",
+        why: "Shows the entire current week with Today ringed, target day illuminated, and existing meetings as quiet context pills.",
+        render: vizWithinWeekTimed,
+        rail: [
+          { k: "When", v: "Fri, Dec 11 · 2:30 PM" },
+          { k: "Duration", v: "45 minutes" },
+          { k: "Calendar", v: "Personal", dot: "#60a5fa" },
+          { k: "Location", v: "Blue Bottle (optional)" }
+        ],
+        primaryAction: "Add to Personal"
+      },
+      {
+        id: 3,
+        category: "near",
+        catLabel: "WITHIN A WEEK · CONFLICT",
+        catColor: "#fbbf24",
+        title: "3. Conflict Overlap Warning",
+        prompt: "\"Design Sync Fri 3-4pm\"",
+        rule: "overlappingEvents.length > 0",
+        why: "Automatically overrides the normal view when EventKit finds an existing overlap, hatching the exact conflict window + suggesting the next free slot.",
+        render: vizConflict,
+        rail: [
+          { k: "When", v: "Fri, Dec 11 · 3:00 PM" },
+          { k: "Conflict", v: "1:1 with Alex (30m)", dot: "#fbbf24" },
+          { k: "Calendar", v: "Work", dot: "#818cf8" },
+          { k: "Quick Fix", v: "⌘S Shift to 3:30 PM" }
+        ],
+        primaryAction: "Add Anyway"
+      },
+      {
+        id: 4,
+        category: "near",
+        catLabel: "WITHIN A WEEK · ALL-DAY",
+        catColor: "#ff6363",
+        title: "4. Compact 7-Day All-Day Strip",
+        prompt: "\"Submit Q4 review Sunday\"",
+        rule: "0 <= deltaDays <= 6 && isAllDay",
+        why: "Skips empty hourly rows for all-day events — uses 7 clean day tiles with subtle EventKit busy-dots underneath each day.",
+        render: vizWithinWeekAllDay,
+        rail: [
+          { k: "Date", v: "Sun, Dec 13, 2026" },
+          { k: "Type", v: "All-day event" },
+          { k: "Calendar", v: "Work", dot: "#ff6363" },
+          { k: "Day Load", v: "Open day (0 events)" }
+        ],
+        primaryAction: "Add to Work"
+      },
+      {
+        id: 5,
+        category: "far",
+        catLabel: "OUT OF A WEEK · TARGET MONTH",
+        catColor: "#818cf8",
+        title: "5. Target Month Grid + Distance",
+        prompt: "\"Dentist Jan 14 at 10am\"",
+        rule: "7 <= deltaDays <= 90 && singleDay",
+        why: "Zooms out to the full target month with the date lit up and a crisp distance track (Dec 10 → Jan 14 · +35d) on the side.",
+        render: vizTargetMonth,
+        rail: [
+          { k: "Date", v: "Thu, Jan 14, 2027" },
+          { k: "Time", v: "10:00 – 11:00 AM" },
+          { k: "Calendar", v: "Personal", dot: "#818cf8" },
+          { k: "Away", v: "In 35 days (5 weeks)" }
+        ],
+        primaryAction: "Add to Personal"
+      },
+      {
+        id: 6,
+        category: "range",
+        catLabel: "RANGE · SAME MONTH",
+        catColor: "#c084fc",
+        title: "6. Multi-Day Continuous Span",
+        prompt: "\"Tokyo trip Jan 18 to Jan 23\"",
+        rule: "endDate > startDate && sameMonth",
+        why: "Connects start and end dates with a continuous pill across the month grid, plus a heads-up if existing meetings collide with your trip.",
+        render: vizMultiDaySpan,
+        rail: [
+          { k: "Range", v: "Jan 18 – Jan 23, 2027" },
+          { k: "Length", v: "6 days · All-day" },
+          { k: "Calendar", v: "Personal", dot: "#c084fc" },
+          { k: "Overlap", v: "2 Work meetings" }
+        ],
+        primaryAction: "Add 6-Day Trip"
+      },
+      {
+        id: 7,
+        category: "range",
+        catLabel: "RANGE · CROSS-MONTH / YEAR",
+        catColor: "#ff6363",
+        title: "7. Cross-Month & Year Bridge",
+        prompt: "\"Holiday break Dec 29 to Jan 4\"",
+        rule: "endMonth !== startMonth",
+        why: "Renders both months side-by-side with a bridge arrow so spans crossing month or year boundaries never get cut off.",
+        render: vizCrossMonth,
+        rail: [
+          { k: "Starts", v: "Tue, Dec 29, 2026" },
+          { k: "Ends", v: "Mon, Jan 4, 2027" },
+          { k: "Length", v: "7 days · All-day" },
+          { k: "Calendar", v: "Personal", dot: "#ff6363" }
+        ],
+        primaryAction: "Add 7-Day Break"
+      },
+      {
+        id: 8,
+        category: "far",
+        catLabel: "FAR OUT · QUARTER / NEXT YEAR",
+        catColor: "#60a5fa",
+        title: "8. 12-Month Horizon + Target Month",
+        prompt: "\"Passport renewal Aug 12, 2027\"",
+        rule: "deltaDays > 90",
+        why: "Pairs a 12-month macro strip with the target month grid and a bold year check — immediately catching accidental wrong-year parses.",
+        render: vizFarOut,
+        rail: [
+          { k: "Date", v: "Thu, Aug 12, 2027" },
+          { k: "Horizon", v: "8 months away (245d)" },
+          { k: "Type", v: "All-day" },
+          { k: "Calendar", v: "Personal", dot: "#60a5fa" }
+        ],
+        primaryAction: "Add to Personal"
+      },
+      {
+        id: 9,
+        category: "range",
+        catLabel: "RANGE · OVERNIGHT",
+        catColor: "#818cf8",
+        title: "9. Midnight Bridge (Overnight)",
+        prompt: "\"Red-eye flight to London Fri 10:30pm to Sat 6:15am\"",
+        rule: "!isAllDay && endDay > startDay",
+        why: "Horizontal evening-to-morning timeline crossing a crisp 12:00 AM divider so you instantly confirm AM/PM didn't flip.",
+        render: vizOvernight,
+        rail: [
+          { k: "Departs", v: "Fri Dec 11 · 10:30 PM" },
+          { k: "Arrives", v: "Sat Dec 12 · 6:15 AM" },
+          { k: "Duration", v: "7h 45m overnight" },
+          { k: "Calendar", v: "Travel", dot: "#818cf8" }
+        ],
+        primaryAction: "Add to Travel"
+      },
+      {
+        id: 10,
+        category: "far",
+        catLabel: "RECURRING · CADENCE",
+        catColor: "#34d399",
+        title: "10. Recurring Cadence Matrix",
+        prompt: "\"Team standup every Tue & Thu at 9:30am\"",
+        rule: "recurrenceRule !== null",
+        why: "Lights up the weekday pattern strip plus the next 4 weeks of occurrences so you verify the exact rhythm before saving a series.",
+        render: vizRecurring,
+        rail: [
+          { k: "Repeats", v: "Weekly (Tue, Thu)" },
+          { k: "Time", v: "9:30 – 9:45 AM" },
+          { k: "First", v: "Tue, Dec 15, 2026" },
+          { k: "Calendar", v: "Work", dot: "#34d399" }
+        ],
+        primaryAction: "Add Series"
+      },
+      {
+        id: 11,
+        category: "edge",
+        catLabel: "SMART EDGE CASE · TIMEZONE",
+        catColor: "#fbbf24",
+        title: "11. Cross-Timezone Date Shift",
+        prompt: "\"Investor call Mon 9am PST\"",
+        rule: "sourceTimezone !== localTimezone",
+        why: "Shows both the remote time you typed and your local macOS time side-by-side, highlighting +1 day shifts before they bite you.",
+        render: vizTimezone,
+        rail: [
+          { k: "Remote", v: "Mon 9:00 AM PST" },
+          { k: "Local", v: "Tue 1:00 AM SGT", dot: "#fbbf24" },
+          { k: "Offset", v: "+16 hours (+1 day)" },
+          { k: "Calendar", v: "Work", dot: "#818cf8" }
+        ],
+        primaryAction: "Add at 1:00 AM Tue"
+      },
+      {
+        id: 12,
+        category: "edge",
+        catLabel: "SMART EDGE CASE · AMBIGUITY",
+        catColor: "#c084fc",
+        title: "12. One-Key Date Disambiguation",
+        prompt: "\"Dinner with Mike next Friday at 7pm\"",
+        rule: "ambiguousRelativeDate (e.g. 'next Friday')",
+        why: "People disagree on whether 'next Friday' means Dec 11 or Dec 18. Ghost-outline the alternates and let ⌘← / ⌘→ snap between them — still zero inputs!",
+        render: vizAmbiguous,
+        rail: [
+          { k: "Selected", v: "Fri, Dec 18 · 7:00 PM" },
+          { k: "Alternates", v: "⌘← Dec 11 / ⌘→ Dec 25" },
+          { k: "Duration", v: "1 hour" },
+          { k: "Calendar", v: "Personal", dot: "#c084fc" }
+        ],
+        primaryAction: "Add for Dec 18"
+      }
+    ];
+
+    // =========================================================================
+    // 3 VISUAL DIALECT MINI-PREVIEWS (same event: Coffee tomorrow 2:30 PM)
+    // =========================================================================
+    function renderDialectA() {
+      const p = getPalette();
+      return `<svg viewBox="0 0 360 175" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, sans-serif">
+        <rect width="360" height="175" fill="${p.bg}"/>
+        <circle cx="20" cy="22" r="4.5" fill="${p.blue}"/>
+        <text x="31" y="26" fill="${p.text}" font-size="12.5" font-weight="650">Coffee with Sarah</text>
+        <text x="340" y="26" text-anchor="end" fill="${p.blue}" font-size="10.5" font-weight="600">Tomorrow · 2:30 PM</text>
+        <line x1="16" y1="38" x2="344" y2="38" stroke="${p.gridLine}"/>
+        ${["W 9", "T 10", "F 11", "S 12", "S 13"].map((d, i) => {
+          const x = 18 + i * 66;
+          const on = i === 2;
+          return `
+            <rect x="${x}" y="48" width="58" height="110" rx="10" fill="${on ? p.blueSoft : p.surface}" stroke="${on ? p.blueBorder : p.border}"/>
+            <text x="${x + 29}" y="66" text-anchor="middle" fill="${on ? p.blue : p.text3}" font-size="10" font-weight="650">${d}</text>
+            ${i === 1 ? `<rect x="${x + 6}" y="82" width="46" height="22" rx="5" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>` : ""}
+            ${on ? `<rect x="${x + 5}" y="96" width="48" height="36" rx="7" fill="${p.blue}"/><text x="${x + 29}" y="114" text-anchor="middle" fill="#fff" font-size="9" font-weight="700">Coffee</text><text x="${x + 29}" y="125" text-anchor="middle" fill="rgba(255,255,255,0.85)" font-size="8">2:30p</text>` : ""}
+          `;
+        }).join("")}
+      </svg>`;
+    }
+
+    function renderDialectB() {
+      const p = getPalette();
+      return `<svg viewBox="0 0 360 175" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, sans-serif">
+        <rect width="360" height="175" fill="${p.bg}"/>
+        <text x="18" y="26" fill="${p.text}" font-size="13" font-weight="700" letter-spacing="-0.3">DEC 2026 · WK 50</text>
+        <text x="342" y="26" text-anchor="end" fill="${p.coral}" font-size="11" font-weight="700">FRI 11 · 14:30</text>
+        <line x1="18" y1="36" x2="342" y2="36" stroke="${p.text}" stroke-opacity="0.22"/>
+        ${["09", "10", "11", "12", "13"].map((d, i) => {
+          const x = 18 + i * 65;
+          const on = i === 2;
+          return `
+            <text x="${x + 4}" y="64" fill="${on ? p.coral : p.text3}" font-size="22" font-weight="${on ? 800 : 400}" font-family="ui-monospace, Menlo, monospace">${d}</text>
+            <line x1="${x}" y1="74" x2="${x + 56}" y2="74" stroke="${on ? p.coral : p.gridLine}" stroke-width="${on ? 2 : 1}"/>
+            ${on ? `<text x="${x + 2}" y="94" fill="${p.text}" font-size="10.5" font-weight="650">Coffee w/</text><text x="${x + 2}" y="108" fill="${p.text}" font-size="10.5" font-weight="650">Sarah</text><text x="${x + 2}" y="124" fill="${p.coral}" font-size="9.5" font-family="ui-monospace, Menlo, monospace">14:30-15:15</text>` : `<text x="${x + 2}" y="94" fill="${p.text3}" font-size="9.5">${i === 1 ? "TODAY" : "—"}</text>`}
+          `;
+        }).join("")}
+        <text x="18" y="158" fill="${p.text3}" font-size="9.5" font-family="ui-monospace, Menlo, monospace">PERSONAL · NO CONFLICTS · ↵ CONFIRM</text>
+      </svg>`;
+    }
+
+    function renderDialectC() {
+      const p = getPalette();
+      return `<svg viewBox="0 0 360 175" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, sans-serif">
+        <rect width="360" height="175" fill="${p.bg}"/>
+        ${[0, 1, 2, 3, 4].map(i => `<line x1="42" y1="${34 + i * 32}" x2="346" y2="${34 + i * 32}" stroke="${p.gridLineSoft}"/><text x="34" y="${37 + i * 32}" text-anchor="end" fill="${p.text3}" font-size="8.5" font-family="ui-monospace, Menlo, monospace">${12 + i}:00</text>`).join("")}
+        ${[0, 1, 2, 3, 4].map(i => `<line x1="${42 + i * 61}" y1="18" x2="${42 + i * 61}" y2="164" stroke="${p.gridLineSoft}"/><text x="${42 + i * 61 + 30}" y="22" text-anchor="middle" fill="${i === 2 ? p.emerald : p.text3}" font-size="9" font-weight="650">${["WED 9", "THU 10", "FRI 11", "SAT 12", "SUN 13"][i]}</text>`).join("")}
+        <rect x="45" y="42" width="55" height="24" rx="4" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <rect x="106" y="36" width="55" height="30" rx="4" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <rect x="106" y="102" width="55" height="34" rx="4" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <rect x="167" y="36" width="55" height="28" rx="4" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>
+        <rect x="167" y="112" width="55" height="26" rx="5" fill="${p.emeraldSoft}" stroke="${p.emeraldBorder}" stroke-width="1.4"/>
+        <circle cx="174" cy="122" r="2.5" fill="${p.emerald}"/>
+        <text x="180" y="125" fill="${p.text}" font-size="8.5" font-weight="650">Coffee</text>
+        <text x="174" y="134" fill="${p.emerald}" font-size="7.5">2:30–3:15p</text>
+      </svg>`;
+    }
+
+    // =========================================================================
+    // RENDER RAYCAST MOCKUP + PAGE
+    // =========================================================================
+    function buildRaycastWindow(sc) {
+      const railRows = sc.rail.map((r, i) => `
+        ${i > 0 ? '<div class="rail-divider"></div>' : ''}
+        <div class="rail-row">
+          <span class="rail-label">${esc(r.k)}</span>
+          <span class="rail-val">${r.dot ? `<span class="cat-dot" style="background:${r.dot}"></span>` : ''}${esc(r.v)}</span>
+        </div>
+      `).join("");
+
+      return `
+        <div class="rc-window">
+          <div class="rc-header">
+            <div class="rc-header-left">
+              <span class="rc-back">←</span>
+              <span class="rc-nav-title">Confirm Event</span>
+            </div>
+            <span class="rc-header-tag">Zero inputs · ↵ to save</span>
+          </div>
+          <div class="rc-body">
+            <div class="rc-canvas">${sc.render(state.showContext)}</div>
+            <div class="rc-rail">${railRows}</div>
+          </div>
+          <div class="rc-footer">
+            <div class="rc-footer-left">
+              <span class="rc-app-dot"></span>
+              <span>BYOK Calendar</span>
+            </div>
+            <div class="rc-footer-actions">
+              <span class="rc-act primary">${esc(sc.primaryAction)} <span class="kbd">↵</span></span>
+              <span class="rc-act">Edit <span class="kbd">⌘E</span></span>
+              <span class="rc-act">Actions <span class="kbd">⌘K</span></span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAll() {
+      const grid = document.getElementById("cards-grid");
+      grid.innerHTML = scenarios.map((sc) => {
+        const hidden = state.filter !== "all" && sc.category !== state.filter ? " hidden" : "";
+        return `
+          <article class="concept-card${hidden}" data-id="${sc.id}">
+            <div class="card-top">
+              <div class="card-meta-left">
+                <div class="card-eyebrow">
+                  <span class="cat-dot" style="background:${sc.catColor}"></span>
+                  <span>${esc(sc.catLabel)}</span>
+                </div>
+                <div class="card-title">${esc(sc.title)}</div>
+                <div class="prompt-chip">${esc(sc.prompt)}</div>
+              </div>
+              <button class="expand-btn" data-expand="${sc.id}">Full Scale</button>
+            </div>
+            ${buildRaycastWindow(sc)}
+            <div class="card-notes">
+              <div class="trigger-rule"><strong>Auto-trigger:</strong> ${esc(sc.rule)}</div>
+              <div>${esc(sc.why)}</div>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      // Render visual dialects
+      const dialects = [
+        {
+          name: "Style A · Spatial Soft-Glass (Recommended)",
+          desc: "Apple Calendar warmth meets Raycast dark/light polish. Soft tinted fills, hairline borders, effortless scanability.",
+          svg: renderDialectA()
+        },
+        {
+          name: "Style B · Swiss Editorial Typographic",
+          desc: "Zero clutter, bold tabular numerals, surgical single accent color. Feels like Braun / Teenage Engineering.",
+          svg: renderDialectB()
+        },
+        {
+          name: "Style C · Dense Pro Grid (Notion / Cron)",
+          desc: "Maximum schedule context per pixel with tight hour grids and side-by-side EventKit blocks.",
+          svg: renderDialectC()
+        }
+      ];
+
+      document.getElementById("style-grid").innerHTML = dialects.map((d) => `
+        <div class="style-card">
+          <h3>${esc(d.name)}</h3>
+          <div class="style-preview">${d.svg}</div>
+          <p>${esc(d.desc)}</p>
+        </div>
+      `).join("");
+
+      // Bind expand buttons
+      document.querySelectorAll("[data-expand]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = Number(btn.getAttribute("data-expand"));
+          const sc = scenarios.find((s) => s.id === id);
+          if (!sc) return;
+          document.getElementById("modal-label").textContent = `${sc.title} — Realistic 750px Raycast Window`;
+          document.getElementById("modal-content").innerHTML = buildRaycastWindow(sc);
+          document.getElementById("modal").classList.add("open");
+        });
+      });
+    }
+
+    // Filter controls
+    document.querySelectorAll("#filter-group .pill-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#filter-group .pill-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        state.filter = btn.getAttribute("data-filter");
+        renderAll();
+      });
+    });
+
+    // Toggles
+    document.getElementById("toggle-context").addEventListener("click", (e) => {
+      state.showContext = !state.showContext;
+      e.currentTarget.setAttribute("aria-pressed", String(state.showContext));
+      renderAll();
+    });
+
+    document.getElementById("toggle-layout").addEventListener("click", (e) => {
+      state.showRail = !state.showRail;
+      e.currentTarget.setAttribute("aria-pressed", String(state.showRail));
+      document.body.setAttribute("data-layout", state.showRail ? "rail" : "canvas");
+    });
+
+    document.getElementById("toggle-theme").addEventListener("click", (e) => {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      e.currentTarget.setAttribute("aria-pressed", String(state.theme === "light"));
+      document.documentElement.setAttribute("data-theme", state.theme);
+      renderAll();
+    });
+
+    // Modal close
+    const modal = document.getElementById("modal");
+    document.getElementById("modal-close").addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.remove("open");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") modal.classList.remove("open");
+    });
+
+    // Initial render
+    renderAll();
+  </script>
+</body>
+</html>
