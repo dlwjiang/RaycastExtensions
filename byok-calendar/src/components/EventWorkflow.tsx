@@ -26,7 +26,40 @@ import {
 import { createCalendarEvent, EventKitError, listCalendarEvents, listCalendars } from "../eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "../llm";
 import { CalendarInfo, ExistingCalendarEvent, ExtensionPreferences, ParsedEvent } from "../types";
-import { computeContextWindow, computeStableTimeAxis, renderEventVisualization, TimeAxisWindow } from "../viz";
+import {
+  computeContextWindow,
+  computeDayTransitionFrame,
+  computeStableTimeAxis,
+  DayLayoutTransition,
+  detectConflicts,
+  getExistingEventKey,
+  renderEventVisualization,
+  TimeAxisWindow,
+} from "../viz";
+
+const DAY_TRANSITION_STEPS = [0.08, 0.22, 0.38, 0.56, 0.74, 0.9, 1.0];
+const DAY_TRANSITION_FRAME_MS = 34;
+
+interface ActiveDayTransition {
+  direction: "enter-conflict" | "leave-conflict";
+  dayKey: string;
+  fromStart: Date;
+  fromEnd: Date;
+  toStart: Date;
+  toEnd: Date;
+  splitEventKeys: string[];
+  overlapLabel?: string;
+  stepIndex: number;
+}
+
+interface SingleDaySnapshot {
+  dayKey: string;
+  kind: "conflict" | "same-day";
+  visualStart: Date;
+  visualEnd: Date;
+  splitEventKeys: string[];
+  overlapLabel?: string;
+}
 
 const STANDARD_ALERTS: Array<{ value: string; title: string }> = [
   { value: "none", title: "None" },
@@ -148,6 +181,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
 
   const calendarsRef = useRef<CalendarInfo[]>([]);
   const timeAxisRef = useRef<TimeAxisWindow | null>(null);
+  const prevSingleDayRef = useRef<SingleDaySnapshot | null>(null);
+  const [activeDayTransition, setActiveDayTransition] = useState<ActiveDayTransition | null>(null);
   const didBootstrapRef = useRef<boolean>(false);
   const isSavingRef = useRef<boolean>(false);
   const isParsingRef = useRef<boolean>(false);
@@ -251,6 +286,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       setStartDate(parsedStart);
       setEndDate(parsedEnd);
       timeAxisRef.current = parsed.isAllDay ? null : computeStableTimeAxis(parsedStart, parsedEnd, null, 8);
+      prevSingleDayRef.current = null;
+      setActiveDayTransition(null);
       setLocation(parsed.location);
       setNotes(parsed.notes);
       setUrl(parsed.url);
@@ -667,6 +704,135 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     }
   };
 
+  const singleDayTransitionPlan = useMemo(() => {
+    if (!hasParsedEvent || phase !== "confirm" || isAllDay) {
+      return {
+        effectiveTransition: null as ActiveDayTransition | null,
+        frame: null as DayLayoutTransition | null,
+        snapshot: null as SingleDaySnapshot | null,
+      };
+    }
+
+    const now = new Date();
+    const dayKey = formatLocalDateOnly(startDate);
+    const endDayKey = formatLocalDateOnly(endDate);
+    const conflicts = detectConflicts(startDate, endDate, false, existingEvents);
+    const hasTimedConflict = conflicts.overlappingTimed.length > 0;
+    const isPlainSameDay =
+      !hasTimedConflict &&
+      !sourceTimezone &&
+      dayKey === endDayKey &&
+      alternateDates.length === 0 &&
+      dayKey === formatLocalDateOnly(now);
+
+    if (!hasTimedConflict && !isPlainSameDay) {
+      return {
+        effectiveTransition: null as ActiveDayTransition | null,
+        frame: null as DayLayoutTransition | null,
+        snapshot: null as SingleDaySnapshot | null,
+      };
+    }
+
+    const targetKind: "conflict" | "same-day" = hasTimedConflict ? "conflict" : "same-day";
+    const splitEventKeys = conflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
+    const overlapLabel = hasTimedConflict
+      ? conflicts.overlappingTimed.length === 1
+        ? `${conflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+        : `${conflicts.overlappingTimed.length} Overlaps`
+      : undefined;
+
+    let effectiveTransition: ActiveDayTransition | null = null;
+    const prev = prevSingleDayRef.current;
+
+    if (
+      activeDayTransition &&
+      activeDayTransition.dayKey === dayKey &&
+      ((activeDayTransition.direction === "leave-conflict" && targetKind === "same-day") ||
+        (activeDayTransition.direction === "enter-conflict" && targetKind === "conflict"))
+    ) {
+      effectiveTransition = {
+        ...activeDayTransition,
+        toStart: startDate,
+        toEnd: endDate,
+        splitEventKeys: targetKind === "conflict" ? splitEventKeys : activeDayTransition.splitEventKeys,
+        overlapLabel: targetKind === "conflict" ? overlapLabel : activeDayTransition.overlapLabel,
+      };
+    } else if (prev && prev.dayKey === dayKey && prev.kind !== targetKind) {
+      const direction = targetKind === "same-day" ? "leave-conflict" : "enter-conflict";
+      effectiveTransition = {
+        direction,
+        dayKey,
+        fromStart: prev.visualStart,
+        fromEnd: prev.visualEnd,
+        toStart: startDate,
+        toEnd: endDate,
+        splitEventKeys: direction === "leave-conflict" ? prev.splitEventKeys : splitEventKeys,
+        overlapLabel: direction === "leave-conflict" ? prev.overlapLabel : overlapLabel,
+        stepIndex: 0,
+      };
+    }
+
+    const frame = effectiveTransition
+      ? computeDayTransitionFrame(
+          effectiveTransition.direction,
+          DAY_TRANSITION_STEPS[Math.min(effectiveTransition.stepIndex, DAY_TRANSITION_STEPS.length - 1)],
+          effectiveTransition.fromStart,
+          effectiveTransition.fromEnd,
+          effectiveTransition.toStart,
+          effectiveTransition.toEnd,
+          effectiveTransition.splitEventKeys,
+          effectiveTransition.overlapLabel,
+        )
+      : null;
+
+    const snapshot: SingleDaySnapshot = {
+      dayKey,
+      kind: targetKind,
+      visualStart: frame ? frame.visualStartDate : startDate,
+      visualEnd: frame ? frame.visualEndDate : endDate,
+      splitEventKeys: targetKind === "conflict" ? splitEventKeys : (effectiveTransition?.splitEventKeys ?? []),
+      overlapLabel: targetKind === "conflict" ? overlapLabel : effectiveTransition?.overlapLabel,
+    };
+
+    return { effectiveTransition, frame, snapshot };
+  }, [
+    hasParsedEvent,
+    phase,
+    isAllDay,
+    startDate,
+    endDate,
+    existingEvents,
+    sourceTimezone,
+    alternateDates,
+    activeDayTransition,
+  ]);
+
+  useEffect(() => {
+    prevSingleDayRef.current = singleDayTransitionPlan.snapshot;
+    const tr = singleDayTransitionPlan.effectiveTransition;
+    if (!tr) {
+      if (activeDayTransition !== null) {
+        setActiveDayTransition(null);
+      }
+      return;
+    }
+
+    if (tr.stepIndex >= DAY_TRANSITION_STEPS.length - 1) {
+      if (activeDayTransition !== null) {
+        setActiveDayTransition(null);
+      }
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setActiveDayTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
+    }, DAY_TRANSITION_FRAME_MS);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [singleDayTransitionPlan, activeDayTransition]);
+
   const viz = useMemo(() => {
     if (!hasParsedEvent) return null;
     const stableAxis = isAllDay ? null : computeStableTimeAxis(startDate, endDate, timeAxisRef.current, 8);
@@ -687,6 +853,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       existingEvents,
       appearance: environment.appearance,
       timeAxis: stableAxis,
+      dayTransition: singleDayTransitionPlan.frame,
     });
   }, [
     hasParsedEvent,
@@ -701,6 +868,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     sourceTimeSummary,
     alternateDates,
     existingEvents,
+    singleDayTransitionPlan.frame,
   ]);
 
   // =========================================================================

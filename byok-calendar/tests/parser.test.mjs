@@ -9,7 +9,12 @@ import {
   normalizeParsedEvent,
   validateCustomBaseUrl,
 } from "../dist-test/llm.js";
-import { computeStableTimeAxis, detectConflicts, renderEventVisualization } from "../dist-test/viz.js";
+import {
+  computeDayTransitionFrame,
+  computeStableTimeAxis,
+  detectConflicts,
+  renderEventVisualization,
+} from "../dist-test/viz.js";
 
 test("extractJSONObject handles plain JSON, markdown fences, and extra prose", () => {
   const plain = extractJSONObject('{"title":"Lunch","isAllDay":false}');
@@ -396,4 +401,186 @@ test("computeStableTimeAxis keeps axis stationary on nudges and pans only past b
   const panned = computeStableTimeAxis(sOut, eOut, initial, 8);
   assert.ok(panned.startHour < initial.startHour);
   assert.ok(panned.startHour <= sOut.getHours() && panned.endHour >= eOut.getHours());
+});
+
+test("renderConflictSvg uses compact 1-line layout for short overlaps and clips hatch behind text", () => {
+  const now = new Date(2026, 11, 10, 11, 0, 0);
+  const existingShort = [
+    {
+      id: "e1",
+      title: "Ethan in 上海",
+      startDate: new Date(2026, 11, 11, 14, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 15, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  const shortConflict = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: new Date(2026, 11, 11, 14, 0, 0),
+    endDate: new Date(2026, 11, 11, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: existingShort,
+    appearance: "light",
+    now,
+  });
+
+  assert.equal(shortConflict.kind, "conflict");
+  assert.ok(shortConflict.svg.includes('clip-path="url(#cf-clip-ex)"'));
+  assert.ok(shortConflict.svg.includes('clip-path="url(#cf-clip-new)"'));
+  assert.ok(!shortConflict.svg.includes("Existing ·"));
+  assert.ok(!shortConflict.svg.includes("· New"));
+  assert.ok(
+    shortConflict.svg.indexOf('url(#cf-hatch)" clip-path="url(#cf-clip-ex)"') <
+      shortConflict.svg.lastIndexOf("Ethan in 上海"),
+  );
+  assert.ok(
+    shortConflict.svg.indexOf('url(#cf-hatch)" clip-path="url(#cf-clip-new)"') <
+      shortConflict.svg.lastIndexOf("Dinner with John"),
+  );
+
+  const existingLong = [
+    {
+      id: "e2",
+      title: "Architecture Workshop",
+      startDate: new Date(2026, 11, 11, 14, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 16, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+  const longConflict = renderEventVisualization({
+    title: "Design Review",
+    startDate: new Date(2026, 11, 11, 14, 0, 0),
+    endDate: new Date(2026, 11, 11, 16, 0, 0),
+    isAllDay: false,
+    existingEvents: existingLong,
+    appearance: "dark",
+    now,
+  });
+
+  assert.equal(longConflict.kind, "conflict");
+  assert.ok(longConflict.svg.includes("Existing · 2p–4p"));
+  assert.ok(longConflict.svg.includes("2p–4p · New"));
+});
+
+test("single-day conflict <-> clear transition shares geometry and stages slide/split interpolation", () => {
+  const now = new Date(2026, 11, 10, 13, 15, 0);
+  const existing = [
+    {
+      id: "e1",
+      title: "Ethan in 上海",
+      startDate: new Date(2026, 11, 10, 14, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 10, 15, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+  const fromStart = new Date(2026, 11, 10, 14, 30, 0);
+  const fromEnd = new Date(2026, 11, 10, 15, 30, 0);
+  const toStart = new Date(2026, 11, 10, 15, 0, 0);
+  const toEnd = new Date(2026, 11, 10, 16, 0, 0);
+
+  const conflictViz = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: fromStart,
+    endDate: fromEnd,
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "light",
+    now,
+  });
+  const clearViz = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: toStart,
+    endDate: toEnd,
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "light",
+    now,
+  });
+
+  // Both single-day states share the exact same canvas height and NOW line
+  assert.equal(conflictViz.kind, "conflict");
+  assert.equal(clearViz.kind, "same-day");
+  assert.ok(conflictViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(clearViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(conflictViz.svg.includes("NOW 1:15p"));
+  assert.ok(clearViz.svg.includes("NOW 1:15p"));
+
+  // Leaving conflict: slide vertically clear first while staying 2-col, then widen to 1-col
+  const leaveEarly = computeDayTransitionFrame(
+    "leave-conflict",
+    0.25,
+    fromStart,
+    fromEnd,
+    toStart,
+    toEnd,
+    ["e1"],
+    "30m Overlap",
+  );
+  assert.equal(leaveEarly.splitT, 1);
+  assert.ok(leaveEarly.visualStartDate.getTime() > fromStart.getTime());
+  assert.ok(leaveEarly.hatchOpacity < 1);
+
+  const leaveMid = computeDayTransitionFrame(
+    "leave-conflict",
+    0.65,
+    fromStart,
+    fromEnd,
+    toStart,
+    toEnd,
+    ["e1"],
+    "30m Overlap",
+  );
+  assert.equal(leaveMid.visualStartDate.getTime(), toStart.getTime());
+  assert.ok(leaveMid.splitT > 0 && leaveMid.splitT < 1);
+  assert.equal(leaveMid.hatchOpacity, 0);
+
+  const midViz = renderEventVisualization({
+    title: "Dinner with John",
+    startDate: toStart,
+    endDate: toEnd,
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "light",
+    now,
+    dayTransition: leaveMid,
+  });
+  assert.equal(midViz.kind, "same-day");
+  assert.ok(!midViz.svg.includes("NaN"));
+
+  // Entering conflict: split columns first while still vertically clear, then slide into overlap
+  const enterEarly = computeDayTransitionFrame(
+    "enter-conflict",
+    0.2,
+    toStart,
+    toEnd,
+    fromStart,
+    fromEnd,
+    ["e1"],
+    "30m Overlap",
+  );
+  assert.ok(enterEarly.splitT > 0);
+  assert.equal(enterEarly.visualStartDate.getTime(), toStart.getTime());
+  assert.equal(enterEarly.hatchOpacity, 0);
+
+  const enterEnd = computeDayTransitionFrame(
+    "enter-conflict",
+    1,
+    toStart,
+    toEnd,
+    fromStart,
+    fromEnd,
+    ["e1"],
+    "30m Overlap",
+  );
+  assert.equal(enterEnd.splitT, 1);
+  assert.equal(enterEnd.colorT, 1);
+  assert.equal(enterEnd.hatchOpacity, 1);
+  assert.equal(enterEnd.visualStartDate.getTime(), fromStart.getTime());
 });
