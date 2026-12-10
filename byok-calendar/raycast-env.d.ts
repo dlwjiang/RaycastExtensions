@@ -14,7 +14,7 @@ type ExtensionPreferences = {
   "modelPreset": "auto" | "gpt-6-luna" | "gpt-6.1-terra" | "gpt-5-mini" | "gpt-5-nano" | "gpt-4o-mini" | "gemini-2.5-flash-lite" | "gemini-3-flash" | "claude-haiku-4-5" | "claude-sonnet-4-5",
   /** Custom Model Override (Optional) - Only needed if you want a model not listed above (e.g. Ollama model name or OpenRouter slug). Leave blank to use the dropdown above. */
   "model"?: string,
-  /** OpenAI API Key - Used only when Provider is OpenAI (stored in macOS Keychain via Raycast). */
+  /** OpenAI API Key - Used only when Provider is OpenAI (stored in Raycast's encrypted password preference). */
   "openaiApiKey"?: string,
   /** Anthropic API Key - Used only when Provider is Anthropic (Claude). */
   "anthropicApiKey"?: string,

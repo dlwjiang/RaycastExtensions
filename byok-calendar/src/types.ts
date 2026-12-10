@@ -1,19 +1,4 @@
-export type LLMProvider = "openai" | "anthropic" | "gemini" | "openrouter" | "custom";
-
-export interface ExtensionPreferences {
-  provider: LLMProvider;
-  modelPreset?: string;
-  model?: string;
-  openaiApiKey?: string;
-  anthropicApiKey?: string;
-  geminiApiKey?: string;
-  openrouterApiKey?: string;
-  customBaseUrl?: string;
-  customApiKey?: string;
-  defaultCalendar?: string;
-  defaultDurationMinutes: string;
-  defaultAlertMinutes: string;
-}
+export type LLMProvider = NonNullable<Preferences["provider"]>;
 
 export interface CalendarInfo {
   id: string;

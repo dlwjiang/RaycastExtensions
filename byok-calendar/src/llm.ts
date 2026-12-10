@@ -1,5 +1,5 @@
 import { formatLocalDateOnly, formatLocalISO, getLocalTimezoneOffset, parseStrictDateInput } from "./date-utils";
-import { CalendarInfo, ExtensionPreferences, LLMProvider, ParsedEvent } from "./types";
+import { CalendarInfo, LLMProvider, ParsedEvent } from "./types";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 
@@ -27,20 +27,22 @@ function formatPresetForProvider(preset: string, provider: LLMProvider): string 
   return preset;
 }
 
-export function getEffectiveModel(prefs: ExtensionPreferences): string {
+export function getEffectiveModel(prefs: Preferences): string {
+  const provider: LLMProvider = prefs.provider ?? "openai";
   const customOverride = prefs.model?.trim();
   if (customOverride) return customOverride;
 
   const preset = prefs.modelPreset?.trim();
   if (preset && preset !== "auto") {
-    return formatPresetForProvider(preset, prefs.provider);
+    return formatPresetForProvider(preset, provider);
   }
 
-  return DEFAULT_MODELS[prefs.provider] ?? "gpt-6-luna";
+  return DEFAULT_MODELS[provider] ?? "gpt-6-luna";
 }
 
-export function getScopedApiKey(prefs: ExtensionPreferences): string | undefined {
-  switch (prefs.provider) {
+export function getScopedApiKey(prefs: Preferences): string | undefined {
+  const provider: LLMProvider = prefs.provider ?? "openai";
+  switch (provider) {
     case "openai":
       return prefs.openaiApiKey?.trim() || undefined;
     case "anthropic":
@@ -299,10 +301,28 @@ function createTimedSignal(
   };
 }
 
-async function fetchWithDeadline(url: string, init: RequestInit, externalSignal?: AbortSignal): Promise<Response> {
+interface TimedHttpResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  bodyText: string;
+}
+
+async function fetchTextWithDeadline(
+  url: string,
+  init: RequestInit,
+  externalSignal?: AbortSignal,
+): Promise<TimedHttpResponse> {
   const { signal, cleanup, didTimeout } = createTimedSignal(externalSignal);
   try {
-    return await fetch(url, { ...init, signal });
+    const res = await fetch(url, { ...init, signal });
+    const bodyText = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.statusText,
+      bodyText,
+    };
   } catch (err) {
     if (didTimeout()) {
       throw new Error(`LLM request timed out after ${Math.round(DEFAULT_TIMEOUT_MS / 1000)} seconds.`);
@@ -310,6 +330,14 @@ async function fetchWithDeadline(url: string, init: RequestInit, externalSignal?
     throw err;
   } finally {
     cleanup();
+  }
+}
+
+function parseJsonBody<T>(bodyText: string, providerName: string): T {
+  try {
+    return JSON.parse(bodyText) as T;
+  } catch {
+    throw new Error(`${providerName} returned an invalid JSON response.`);
   }
 }
 
@@ -370,7 +398,7 @@ async function callOpenAICompatible(
     includeReasoningNone: true,
   };
 
-  let res = await fetchWithDeadline(
+  let res = await fetchTextWithDeadline(
     endpoint,
     {
       method: "POST",
@@ -382,7 +410,7 @@ async function callOpenAICompatible(
 
   // Retry once on 400 if the endpoint/model rejects optional parameters (response_format, temperature, reasoning_effort)
   if (res.status === 400) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = res.bodyText || res.statusText;
     const lower = errText.toLowerCase();
     const retryOptions = { ...options };
     let shouldRetry = false;
@@ -405,7 +433,7 @@ async function callOpenAICompatible(
       throw new Error(`LLM API error (400): ${errText.slice(0, 300)}`);
     }
 
-    res = await fetchWithDeadline(
+    res = await fetchTextWithDeadline(
       endpoint,
       {
         method: "POST",
@@ -417,13 +445,13 @@ async function callOpenAICompatible(
   }
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = res.bodyText || res.statusText;
     throw new Error(`LLM API error (${res.status}): ${errText.slice(0, 300)}`);
   }
 
-  const data = (await res.json()) as {
+  const data = parseJsonBody<{
     choices?: Array<{ message?: { content?: string | null } }>;
-  };
+  }>(res.bodyText, "LLM");
   const content = data.choices?.[0]?.message?.content;
   if (!content) {
     throw new Error("LLM returned an empty response.");
@@ -438,7 +466,7 @@ async function callAnthropic(
   userInput: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const res = await fetchWithDeadline(
+  const res = await fetchTextWithDeadline(
     "https://api.anthropic.com/v1/messages",
     {
       method: "POST",
@@ -459,13 +487,13 @@ async function callAnthropic(
   );
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = res.bodyText || res.statusText;
     throw new Error(`Anthropic API error (${res.status}): ${errText.slice(0, 300)}`);
   }
 
-  const data = (await res.json()) as {
+  const data = parseJsonBody<{
     content?: Array<{ type?: string; text?: string }>;
-  };
+  }>(res.bodyText, "Anthropic");
   const textBlock = data.content?.find((b) => b.type === "text" && typeof b.text === "string");
   if (!textBlock?.text) {
     throw new Error("Anthropic returned an empty response.");
@@ -483,7 +511,7 @@ async function callGemini(
   const cleanModel = model.replace(/^models\//, "");
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
 
-  const res = await fetchWithDeadline(
+  const res = await fetchTextWithDeadline(
     endpoint,
     {
       method: "POST",
@@ -511,13 +539,13 @@ async function callGemini(
   );
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => res.statusText);
+    const errText = res.bodyText || res.statusText;
     throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 300)}`);
   }
 
-  const data = (await res.json()) as {
+  const data = parseJsonBody<{
     candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
+  }>(res.bodyText, "Gemini");
   const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
   if (!text?.trim()) {
     throw new Error("Gemini returned an empty response.");
@@ -525,7 +553,7 @@ async function callGemini(
   return text;
 }
 
-export function getDefaultAlertMinutes(prefValue: string): number | null {
+export function getDefaultAlertMinutes(prefValue?: string): number | null {
   if (!prefValue || prefValue === "none") return null;
   const parsed = Number(prefValue);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
@@ -533,7 +561,7 @@ export function getDefaultAlertMinutes(prefValue: string): number | null {
 
 export async function parseNaturalLanguageEvent(
   userInput: string,
-  prefs: ExtensionPreferences,
+  prefs: Preferences,
   calendars: CalendarInfo[],
   now: Date = new Date(),
   signal?: AbortSignal,
@@ -544,9 +572,9 @@ export async function parseNaturalLanguageEvent(
   }
 
   const apiKey = getScopedApiKey(prefs);
-  const provider = prefs.provider;
+  const provider: LLMProvider = prefs.provider ?? "openai";
   const model = getEffectiveModel(prefs);
-  const defaultDuration = Math.max(5, Number(prefs.defaultDurationMinutes) || 60);
+  const defaultDuration = Math.max(5, Number(prefs.defaultDurationMinutes ?? "60") || 60);
   const defaultAlert = getDefaultAlertMinutes(prefs.defaultAlertMinutes);
 
   if (provider !== "custom" && !apiKey) {

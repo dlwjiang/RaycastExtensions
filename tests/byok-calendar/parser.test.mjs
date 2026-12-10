@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseStrictDateInput, resolveCalendarSelection } from "../dist-test/date-utils.js";
+import { parseStrictDateInput, resolveCalendarSelection } from "../../byok-calendar/dist-test/date-utils.js";
 import {
   buildOpenAICompatibleBody,
   extractJSONObject,
@@ -8,14 +8,14 @@ import {
   getScopedApiKey,
   normalizeParsedEvent,
   validateCustomBaseUrl,
-} from "../dist-test/llm.js";
+} from "../../byok-calendar/dist-test/llm.js";
 import {
   computeDayTransitionFrame,
   computeStableTimeAxis,
   computeWeekDayZoomFrame,
   detectConflicts,
   renderEventVisualization,
-} from "../dist-test/viz.js";
+} from "../../byok-calendar/dist-test/viz.js";
 
 test("extractJSONObject handles plain JSON, markdown fences, and extra prose", () => {
   const plain = extractJSONObject('{"title":"Lunch","isAllDay":false}');
@@ -691,4 +691,69 @@ test("week <-> today zoom transition shares viewBox and stages slide/zoom cleanl
   );
   assert.equal(lateOut.zoomT, 0);
   assert.ok(lateOut.slideT > 0.5);
+});
+
+test("detectConflicts checks next-day timed events when searching for nextFreeStart", () => {
+  const existing = [
+    {
+      id: "e1",
+      title: "Late Sync",
+      startDate: new Date(2026, 11, 11, 21, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 22, 30, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+    {
+      id: "e2",
+      title: "Midnight Maintenance",
+      startDate: new Date(2026, 11, 12, 0, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 12, 1, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  // 21:30-23:30 (2h) blocked until 22:30 -> 22:30-00:30 would collide with 00:00-01:00 next day!
+  const analysis = detectConflicts(
+    new Date(2026, 11, 11, 21, 30, 0),
+    new Date(2026, 11, 11, 23, 30, 0),
+    false,
+    existing,
+  );
+  assert.equal(analysis.overlappingTimed.length, 1);
+  assert.equal(analysis.nextFreeStart, null);
+});
+
+test("renderEventVisualization does not claim clear schedule while loading or errored", () => {
+  const now = new Date(2026, 11, 10, 11, 0, 0);
+  const start = new Date(2026, 11, 10, 14, 0, 0);
+  const end = new Date(2026, 11, 10, 15, 0, 0);
+
+  const loadingViz = renderEventVisualization({
+    title: "Coffee",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    existingEvents: [],
+    scheduleStatus: "loading",
+    appearance: "light",
+    now,
+  });
+  assert.ok(loadingViz.svg.includes("Checking schedule"));
+  assert.ok(!loadingViz.svg.includes("Clear ·"));
+
+  const errorViz = renderEventVisualization({
+    title: "Coffee",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    existingEvents: [],
+    scheduleStatus: "error",
+    appearance: "light",
+    now,
+  });
+  assert.ok(errorViz.svg.includes("Schedule unavailable"));
+  assert.ok(!errorViz.svg.includes("Clear ·"));
 });

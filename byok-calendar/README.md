@@ -83,6 +83,6 @@ On first run, macOS will prompt to allow Raycast to access Calendars. If you gra
 
 ## Privacy & Security
 
-- **Scoped Keychain storage:** Each LLM provider has its own Raycast password field so switching providers never sends one provider's key to another endpoint.
+- **Scoped password preferences:** Each LLM provider has its own Raycast password preference (stored in Raycast's local encrypted database) so switching providers never sends one provider's key to another endpoint.
 - **Transport safety:** Custom non-localhost base URLs require `https://`.
 - **No silent clipboard uploads:** **Create Event from Selected Text** never sends clipboard text to an LLM without showing it in the prompt box for confirmation first.

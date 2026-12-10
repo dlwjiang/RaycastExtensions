@@ -56,6 +56,8 @@ export interface WeekDayZoomTransition {
   overlapLabel?: string;
 }
 
+export type ScheduleStatus = "loading" | "error" | "ready";
+
 export interface VizInput {
   title: string;
   startDate: Date;
@@ -68,6 +70,7 @@ export interface VizInput {
   sourceTimeSummary?: string | null;
   alternateDates?: string[];
   existingEvents: ExistingCalendarEvent[];
+  scheduleStatus?: ScheduleStatus;
   appearance: "dark" | "light";
   now?: Date;
   timeAxis?: TimeAxisWindow | null;
@@ -401,9 +404,9 @@ export function computeContextWindow(
     };
   }
 
-  // Otherwise fetch the month(s) covering start..end
+  // Otherwise fetch the month(s) covering start..end plus the following day for overnight slot checks
   const monthStart = new Date(startDate.getFullYear(), startDate.getMonth(), 1, 0, 0, 0);
-  const monthEnd = new Date(endDate.getFullYear(), endDate.getMonth() + 1, 0, 23, 59, 59);
+  const monthEnd = new Date(endDate.getFullYear(), endDate.getMonth() + 1, 1, 23, 59, 59);
   return {
     windowStart: formatLocalISO(monthStart),
     windowEnd: formatLocalISO(monthEnd),
@@ -422,7 +425,7 @@ export function detectConflicts(
   const startKey = formatLocalDateOnly(startDate);
   const endKey = formatLocalDateOnly(endDate);
 
-  const sameDayTimed: Array<{ start: Date; end: Date }> = [];
+  const allTimedEvents: Array<{ start: Date; end: Date }> = [];
 
   for (const ev of existingEvents) {
     const evStart = parseDateInput(ev.startDate, ev.isAllDay);
@@ -439,9 +442,7 @@ export function detectConflicts(
 
     if (ev.isAllDay) continue;
 
-    if (formatLocalDateOnly(evStart) === startKey || formatLocalDateOnly(evEnd) === startKey) {
-      sameDayTimed.push({ start: evStart, end: evEnd });
-    }
+    allTimedEvents.push({ start: evStart, end: evEnd });
 
     const overlapStart = Math.max(startDate.getTime(), evStart.getTime());
     const overlapEnd = Math.min(endDate.getTime(), evEnd.getTime());
@@ -458,7 +459,7 @@ export function detectConflicts(
   let nextFreeStart: Date | null = null;
   if (!isAllDay && overlappingTimed.length > 0) {
     const durationMs = Math.max(15 * 60_000, endDate.getTime() - startDate.getTime());
-    const sorted = sameDayTimed.sort((a, b) => a.start.getTime() - b.start.getTime());
+    const sorted = allTimedEvents.sort((a, b) => a.start.getTime() - b.start.getTime());
     let candidate = Math.max(...overlappingTimed.map((c) => c.end.getTime()));
     const dayLimit = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 23, 0, 0).getTime();
 
@@ -949,16 +950,27 @@ function renderDayTimelineSvg(
     `;
   }
 
+  const scheduleStatus = input.scheduleStatus ?? "ready";
   const footText = hasConflict
     ? conflicts.nextFreeStart
       ? `Next free slot: ${formatShortTime(conflicts.nextFreeStart)} (press ⌘S to snap · ⌥↑/↓ ±30m)`
       : "Press ⌥↑ / ⌥↓ to shift ±30m · ⌥←/→ ±1d · ↵ save anyway"
-    : dayEventCount === 0
-      ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
-      : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save";
+    : scheduleStatus === "loading"
+      ? "Checking schedule… · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+      : scheduleStatus === "error"
+        ? "Schedule unavailable · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+        : dayEventCount === 0
+          ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+          : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save";
+  const footDotColor =
+    !hasConflict && scheduleStatus === "error"
+      ? p.amber
+      : !hasConflict && scheduleStatus === "loading"
+        ? p.text3
+        : accent;
   const footer = `
     <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
-    <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${footDotColor}"/>
     <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
   `;
 
@@ -1515,18 +1527,29 @@ function renderWeekDayZoomSvg(
         <text x="${W - 40}" y="${(yNow + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(nowLbl)}</text>
       `;
     }
+    const scheduleStatus = input.scheduleStatus ?? "ready";
     const footText = zoom.daySideConflict
       ? conflicts.nextFreeStart
         ? `Next free slot: ${formatShortTime(conflicts.nextFreeStart)} (press ⌘S to snap · ⌥↑/↓ ±30m)`
         : "Press ⌥↑ / ⌥↓ to shift ±30m · ⌥←/→ ±1d · ↵ save anyway"
-      : dayEventCount === 0
-        ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
-        : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save";
+      : scheduleStatus === "loading"
+        ? "Checking schedule… · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+        : scheduleStatus === "error"
+          ? "Schedule unavailable · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+          : dayEventCount === 0
+            ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+            : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save";
+    const footDotColor =
+      !zoom.daySideConflict && scheduleStatus === "error"
+        ? p.amber
+        : !zoom.daySideConflict && scheduleStatus === "loading"
+          ? p.text3
+          : dayAccent;
     dayChrome = `
       <g opacity="${dayChromeOpacity.toFixed(3)}">
         ${nowLine}
         <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
-        <circle cx="18" cy="${H - 19}" r="3.5" fill="${dayAccent}"/>
+        <circle cx="18" cy="${H - 19}" r="3.5" fill="${footDotColor}"/>
         <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
       </g>
     `;
@@ -1607,7 +1630,7 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
         const dx = x + cardW / 2 - span / 2 + b * 7;
         cards += `<circle cx="${dx}" cy="${cardY + 98}" r="2.2" fill="${isTarget ? p.coral : p.text3}" fill-opacity="0.75"/>`;
       }
-    } else if (isTarget) {
+    } else if (isTarget && (input.scheduleStatus ?? "ready") === "ready") {
       cards += `<text x="${x + cardW / 2}" y="${cardY + 100}" text-anchor="middle" fill="${p.coral}" font-size="8.5" font-weight="550">Open day</text>`;
     }
   }
@@ -1783,14 +1806,19 @@ function renderMultiDaySvg(input: VizInput, p: Palette, conflicts: ConflictAnaly
     nums += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${isEnd ? "#ffffff" : isMid ? p.text : c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.28}" font-size="11.5" font-weight="${isEnd || isMid ? 700 : 500}">${c.day}</text>`;
   });
 
+  const scheduleStatus = input.scheduleStatus ?? "ready";
   const noteText =
     conflicts.overlappingRangeCount > 0
       ? `Heads up: ${conflicts.overlappingRangeCount} existing ${conflicts.overlappingRangeCount === 1 ? "event falls" : "events fall"} during ${MONTH_SHORT[month]} ${startDay}–${endDay}`
-      : `Clear stretch · ${spanDays} consecutive days (${DOW_SHORT[input.startDate.getDay()]} – ${DOW_SHORT[input.endDate.getDay()]})`;
+      : scheduleStatus === "loading"
+        ? `Checking schedule… · ${spanDays} consecutive days (${DOW_SHORT[input.startDate.getDay()]} – ${DOW_SHORT[input.endDate.getDay()]})`
+        : scheduleStatus === "error"
+          ? `Schedule unavailable · ${spanDays} consecutive days (${DOW_SHORT[input.startDate.getDay()]} – ${DOW_SHORT[input.endDate.getDay()]})`
+          : `Clear stretch · ${spanDays} consecutive days (${DOW_SHORT[input.startDate.getDay()]} – ${DOW_SHORT[input.endDate.getDay()]})`;
 
   const ctxNote = `
     <rect x="4" y="${H - 30}" width="${W - 8}" height="24" rx="7" fill="${p.surface}" stroke="${p.border}"/>
-    <circle cx="18" cy="${H - 18}" r="3.5" fill="${conflicts.overlappingRangeCount > 0 ? p.amber : p.purple}"/>
+    <circle cx="18" cy="${H - 18}" r="3.5" fill="${conflicts.overlappingRangeCount > 0 || scheduleStatus === "error" ? p.amber : p.purple}"/>
     <text x="28" y="${H - 14}" fill="${p.text2}" font-size="10.8">${escapeXml(noteText)}</text>
   `;
 

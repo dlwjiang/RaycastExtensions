@@ -2,13 +2,8 @@ import { getPreferenceValues, LaunchProps, openExtensionPreferences, showHUD, sh
 import { formatEventSummary, parseDateInput, resolveCalendarSelection } from "./date-utils";
 import { createCalendarEvent, listCalendars } from "./eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "./llm";
-import { ExtensionPreferences } from "./types";
 
-interface QuickCreateArguments {
-  input: string;
-}
-
-export default async function Command(props: LaunchProps<{ arguments: QuickCreateArguments }>) {
+export default async function Command(props: LaunchProps<{ arguments: Arguments.QuickCreate }>) {
   const input = props.arguments.input?.trim();
   if (!input) {
     await showToast({
@@ -18,11 +13,12 @@ export default async function Command(props: LaunchProps<{ arguments: QuickCreat
     return;
   }
 
-  const prefs = getPreferenceValues<ExtensionPreferences>();
+  const prefs = getPreferenceValues<Preferences>();
+  const provider = prefs.provider ?? "openai";
   const toast = await showToast({
     style: Toast.Style.Animated,
     title: "Creating calendar event…",
-    message: `${prefs.provider} · ${getEffectiveModel(prefs)}`,
+    message: `${provider} · ${getEffectiveModel(prefs)}`,
   });
 
   let created;
