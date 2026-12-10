@@ -13,7 +13,7 @@ Events are written natively through macOS **EventKit**, so any Google, iCloud, o
 Instead of dropping you into a wall of form fields, **Create Calendar Event** lands directly on a zero-input visual preview tailored to the event — with real calendar context, conflict detection, and one-keystroke adjustments.
 
 ### 7-Day Week View
-Events within the current week appear on a stationary hour grid alongside your existing schedule, so nudging times glides the event smoothly along the axis without reorienting.
+Upcoming events within the next 7 days appear on a rolling Today-first stationary hour grid alongside your existing schedule, so nudging times glides the event smoothly along the axis without reorienting.
 
 ![7-Day Week View](metadata/byok-calendar-1.png)
 
@@ -47,11 +47,12 @@ Every adjustment is available both via keyboard and as clickable **Quick Adjust*
 
 | Shortcut | Day / Week / Conflict | Month / Multi-Day / Horizon |
 | --- | --- | --- |
-| `↵` | Save event to calendar | Save event to calendar |
+| `↵` | Save event to calendar | Open Day View *(timed)* · Save *(all-day / multi-day)* |
+| `⌘ ↵` | — | Save event directly |
 | `⌥ ←` / `⌥ →` | Move ±1 day *(or snap alternate date)* | Move ±1 day *(or snap alternate date)* |
 | `⌥ ↑` / `⌥ ↓` | Shift ±30 minutes *(stationary axis)* | Move ±1 week |
-| `⌘ S` | Snap to next free slot *(on conflict)* | — |
-| `⌘ D` | Change duration | — |
+| `⌘ S` | Snap to next free slot *(on conflict)* | Snap to next free slot *(on conflict)* |
+| `⌘ D` | Change duration | Change duration *(timed)* |
 | `⌘ L` | Switch target calendar | Switch target calendar |
 | `⌘ ⇧ A` | Toggle All-Day / Timed | Toggle All-Day / Timed |
 | `⌘ E` | Open full Edit Form | Open full Edit Form |
