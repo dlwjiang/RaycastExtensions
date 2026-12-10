@@ -7,3 +7,4 @@ assets/compiled_raycast_swift/
 .swiftpm/
 .raycast-swift-build/
 *.log
+_prototypes/raw-screenshots/*.mov
