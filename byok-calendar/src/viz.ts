@@ -1312,28 +1312,21 @@ function renderWeekDayZoomSvg(
   const rowH = usableH / winSpan;
   const yAtHr = (hr: number) => gridTop + Math.max(0, Math.min(winSpan, hr - winStart)) * rowH;
 
+  const shortHrOp = clamp01((0.55 - zoomT) / 0.25);
+  const longHrOp = clamp01((zoomT - 0.42) / 0.25);
   let hours = "";
   for (let i = 0; i <= winSpan; i++) {
     const hr = winStart + i;
     const y = gridTop + i * rowH;
-    const lbl =
-      zoomT >= 0.5
-        ? hr === 0 || hr === 24
-          ? "12 AM"
-          : hr < 12
-            ? `${hr} AM`
-            : hr === 12
-              ? "12 PM"
-              : `${hr - 12} PM`
-        : hr === 0 || hr === 24
-          ? "12a"
-          : hr < 12
-            ? `${hr}a`
-            : hr === 12
-              ? "12p"
-              : `${hr - 12}p`;
+    const shortLbl = hr === 0 || hr === 24 ? "12a" : hr < 12 ? `${hr}a` : hr === 12 ? "12p" : `${hr - 12}p`;
+    const longLbl = hr === 0 || hr === 24 ? "12 AM" : hr < 12 ? `${hr} AM` : hr === 12 ? "12 PM" : `${hr - 12} PM`;
     const fontSize = (9.5 + zoomT).toFixed(1);
-    hours += `<text x="${hourLabelX.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="${fontSize}">${lbl}</text>`;
+    if (shortHrOp > 0.01) {
+      hours += `<text x="${hourLabelX.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${p.text3}" fill-opacity="${shortHrOp.toFixed(3)}" font-size="${fontSize}">${shortLbl}</text>`;
+    }
+    if (longHrOp > 0.01) {
+      hours += `<text x="${hourLabelX.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${p.text3}" fill-opacity="${longHrOp.toFixed(3)}" font-size="${fontSize}">${longLbl}</text>`;
+    }
     hours += `<line x1="${chartLeft.toFixed(1)}" y1="${y.toFixed(1)}" x2="${W - rightPad}" y2="${y.toFixed(1)}" stroke="${p.gridLineSoft}"/>`;
   }
 
@@ -1446,14 +1439,19 @@ function renderWeekDayZoomSvg(
     ghosts += hatchRect;
     ghosts += `<rect x="${gx.toFixed(1)}" y="${y1.toFixed(1)}" width="${gw.toFixed(1)}" height="${h.toFixed(1)}" rx="${rxVal}" fill="none" stroke="${p.ghostBorder}" stroke-width="${(1 + 0.2 * zoomT).toFixed(1)}"/>`;
 
-    if (gw >= 130) {
+    const exDayLblOp = isFocusDay ? clamp01((gw - 115) / 45) : 0;
+    const exWeekLblOp = isFocusDay ? clamp01((130 - gw) / 35) : 1;
+    if (exDayLblOp > 0.01) {
       const exTime = `${formatCompactTime(s)}–${formatCompactTime(e)}`;
       const budget = Math.max(8, Math.floor((gw - 34) / 7.2 - exTime.length * 0.9));
+      ghosts += `<g opacity="${exDayLblOp.toFixed(3)}">`;
       ghosts += `<circle cx="${(gx + 13).toFixed(1)}" cy="${(y1 + h / 2).toFixed(1)}" r="3.5" fill="${p.text3}"/>`;
       ghosts += `<text x="${(gx + 23).toFixed(1)}" y="${(y1 + h / 2 + 4).toFixed(1)}" fill="${p.text2}" font-size="11.2" font-weight="600">${escapeXml(truncateVisual(ev.title, budget))}</text>`;
       ghosts += `<text x="${(gx + gw - 10).toFixed(1)}" y="${(y1 + h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="9.8">${exTime}</text>`;
-    } else if (h >= 18) {
-      ghosts += `<text x="${(gx + 5).toFixed(1)}" y="${(y1 + 12).toFixed(1)}" fill="${p.ghostText}" font-size="8.8">${escapeXml(truncate(ev.title, 8))}</text>`;
+      ghosts += `</g>`;
+    }
+    if (exWeekLblOp > 0.01 && h >= 18) {
+      ghosts += `<text x="${(gx + 5).toFixed(1)}" y="${(y1 + 12).toFixed(1)}" fill="${p.ghostText}" fill-opacity="${exWeekLblOp.toFixed(3)}" font-size="8.8">${escapeXml(truncate(ev.title, 8))}</text>`;
     }
     ghosts += `</g>`;
   }
@@ -1482,17 +1480,24 @@ function renderWeekDayZoomSvg(
     ${newHatchRects}
     <rect x="${cardX.toFixed(1)}" y="${fy.toFixed(1)}" width="${cardW.toFixed(1)}" height="${fh.toFixed(1)}" rx="${cardRx}" fill="none" stroke="${cardStroke}" stroke-width="${(0.5 + 1.0 * zoomT).toFixed(1)}"/>
   `;
-  if (zoomT >= 0.55 && cardW >= 140) {
+  const weekCardLblOp = clamp01((0.52 - zoomT) / 0.22);
+  const dayCardLblOp = cardW >= 130 ? clamp01((zoomT - 0.45) / 0.22) : 0;
+  if (weekCardLblOp > 0.01) {
+    targetEv += `
+      <g opacity="${weekCardLblOp.toFixed(3)}">
+        <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 13).toFixed(1)}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, Math.max(8, Math.floor(cardW / 8))))}</text>
+        <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 24).toFixed(1)}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(input.startDate)}</text>
+      </g>
+    `;
+  }
+  if (dayCardLblOp > 0.01) {
     const budget = Math.max(8, Math.floor((cardW - 34) / 7.2 - newTimeCompact.length * 0.9));
     targetEv += `
-      <circle cx="${(cardX + 13).toFixed(1)}" cy="${(fy + fh / 2).toFixed(1)}" r="3.5" fill="${dayAccent}"/>
-      <text x="${(cardX + 23).toFixed(1)}" y="${(fy + fh / 2 + 4).toFixed(1)}" fill="${p.text}" font-size="11.2" font-weight="650">${escapeXml(truncateVisual(input.title, budget))}</text>
-      <text x="${(cardX + cardW - 10).toFixed(1)}" y="${(fy + fh / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${dayAccent}" font-size="9.8" font-weight="600">${newTimeCompact}</text>
-    `;
-  } else {
-    targetEv += `
-      <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 13).toFixed(1)}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, Math.max(8, Math.floor(cardW / 8))))}</text>
-      <text x="${(cardX + 6).toFixed(1)}" y="${(fy + 24).toFixed(1)}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(input.startDate)}</text>
+      <g opacity="${dayCardLblOp.toFixed(3)}">
+        <circle cx="${(cardX + 13).toFixed(1)}" cy="${(fy + fh / 2).toFixed(1)}" r="3.5" fill="${dayAccent}"/>
+        <text x="${(cardX + 23).toFixed(1)}" y="${(fy + fh / 2 + 4).toFixed(1)}" fill="${p.text}" font-size="11.2" font-weight="650">${escapeXml(truncateVisual(input.title, budget))}</text>
+        <text x="${(cardX + cardW - 10).toFixed(1)}" y="${(fy + fh / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${dayAccent}" font-size="9.8" font-weight="600">${newTimeCompact}</text>
+      </g>
     `;
   }
 

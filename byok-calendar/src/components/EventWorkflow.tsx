@@ -39,8 +39,17 @@ import {
   WeekDayZoomTransition,
 } from "../viz";
 
-const VIZ_TRANSITION_STEPS = [0.08, 0.22, 0.38, 0.56, 0.74, 0.9, 1.0];
-const VIZ_TRANSITION_FRAME_MS = 34;
+function buildProgressSteps(count: number): number[] {
+  return Array.from({ length: count }, (_, i) => Number(((i + 1) / count).toFixed(4)));
+}
+
+const DAY_SPLIT_STEPS = buildProgressSteps(14);
+const WEEK_DAY_ZOOM_STEPS = buildProgressSteps(18);
+const VIZ_TRANSITION_FRAME_MS = 24;
+
+function getTransitionSteps(type: ActiveVizTransition["type"]): number[] {
+  return type === "week-day-zoom" ? WEEK_DAY_ZOOM_STEPS : DAY_SPLIT_STEPS;
+}
 
 type ActiveVizTransition =
   | {
@@ -813,7 +822,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     let dayFrame: DayLayoutTransition | null = null;
     let zoomFrame: WeekDayZoomTransition | null = null;
     if (effectiveTransition) {
-      const progress = VIZ_TRANSITION_STEPS[Math.min(effectiveTransition.stepIndex, VIZ_TRANSITION_STEPS.length - 1)];
+      const steps = getTransitionSteps(effectiveTransition.type);
+      const progress = steps[Math.min(effectiveTransition.stepIndex, steps.length - 1)];
       if (effectiveTransition.type === "day-split") {
         dayFrame = computeDayTransitionFrame(
           effectiveTransition.direction,
@@ -887,7 +897,8 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       return;
     }
 
-    if (tr.stepIndex >= VIZ_TRANSITION_STEPS.length - 1) {
+    const steps = getTransitionSteps(tr.type);
+    if (tr.stepIndex >= steps.length - 1) {
       if (activeVizTransition !== null) {
         setActiveVizTransition(null);
       }
