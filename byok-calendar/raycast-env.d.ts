@@ -14,6 +14,12 @@ type ExtensionPreferences = {
   "modelPreset": "auto" | "gpt-6-luna" | "gpt-6.1-terra" | "gpt-5-mini" | "gpt-5-nano" | "gpt-4o-mini" | "gemini-2.5-flash-lite" | "gemini-3-flash" | "claude-haiku-4-5" | "claude-sonnet-4-5",
   /** Custom Model Override (Optional) - Only needed if you want a model not listed above (e.g. Ollama model name or OpenRouter slug). Leave blank to use the dropdown above. */
   "model"?: string,
+  /** Default Calendar Name - Preferred calendar name (e.g. Personal, Work, or "Calendar (Google)"). Or use the "Set Default Calendar" command to pick from your synced calendars. */
+  "defaultCalendar"?: string,
+  /** Default Event Duration - Used when no end time or duration is mentioned. */
+  "defaultDurationMinutes": "30" | "45" | "60" | "90",
+  /** Default Alert - Default reminder if none is specified in your prompt. */
+  "defaultAlertMinutes": "none" | "0" | "5" | "10" | "15" | "30" | "60",
   /** OpenAI API Key - Used only when Provider is OpenAI (stored in Raycast's encrypted password preference). */
   "openaiApiKey"?: string,
   /** Anthropic API Key - Used only when Provider is Anthropic (Claude). */
@@ -25,13 +31,7 @@ type ExtensionPreferences = {
   /** Custom Base URL - Used only when Provider is Custom OpenAI-Compatible. Non-localhost URLs must use https://. */
   "customBaseUrl"?: string,
   /** Custom Endpoint API Key (Optional) - Used only when Provider is Custom OpenAI-Compatible. Leave blank for local Ollama. */
-  "customApiKey"?: string,
-  /** Default Calendar Name - Name of your preferred calendar (e.g. Personal, Work, or "Calendar (Google)"). Leave blank for macOS default. */
-  "defaultCalendar"?: string,
-  /** Default Event Duration - Used when no end time or duration is mentioned. */
-  "defaultDurationMinutes": "30" | "45" | "60" | "90",
-  /** Default Alert - Default reminder if none is specified in your prompt. */
-  "defaultAlertMinutes": "none" | "0" | "5" | "10" | "15" | "30" | "60"
+  "customApiKey"?: string
 }
 
 /** Preferences accessible in all the extension's commands */
@@ -44,6 +44,8 @@ declare namespace Preferences {
   export type QuickCreate = ExtensionPreferences & {}
   /** Preferences accessible in the `parse-selection` command */
   export type ParseSelection = ExtensionPreferences & {}
+  /** Preferences accessible in the `set-default-calendar` command */
+  export type SetDefaultCalendar = ExtensionPreferences & {}
 }
 
 declare namespace Arguments {
@@ -59,6 +61,8 @@ declare namespace Arguments {
 }
   /** Arguments passed to the `parse-selection` command */
   export type ParseSelection = {}
+  /** Arguments passed to the `set-default-calendar` command */
+  export type SetDefaultCalendar = {}
 }
 
 declare module "swift:*/EventKitBridge" {

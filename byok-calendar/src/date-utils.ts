@@ -157,6 +157,7 @@ export function resolveCalendarSelection(
   calendars: CalendarInfo[],
   suggestedCalendar?: string | null,
   defaultCalendarPref?: string,
+  savedDefaultCalendarId?: string | null,
 ): CalendarSelectionResult {
   if (calendars.length === 0) {
     return { source: "none" };
@@ -168,6 +169,12 @@ export function resolveCalendarSelection(
       return { calendarId: suggested.match.id, source: "suggested" };
     }
     if (suggested.ambiguous) {
+      if (savedDefaultCalendarId) {
+        const narrowedSaved = suggested.ambiguous.find((c) => c.id === savedDefaultCalendarId);
+        if (narrowedSaved) {
+          return { calendarId: narrowedSaved.id, source: "suggested" };
+        }
+      }
       // If user also has a default preference that narrows down the ambiguous set, prefer that
       if (defaultCalendarPref?.trim()) {
         const narrowed = findUnambiguousCalendar(suggested.ambiguous, defaultCalendarPref);
@@ -180,6 +187,13 @@ export function resolveCalendarSelection(
         query: suggestedCalendar.trim(),
         source: "suggested",
       };
+    }
+  }
+
+  if (savedDefaultCalendarId) {
+    const saved = calendars.find((c) => c.id === savedDefaultCalendarId);
+    if (saved) {
+      return { calendarId: saved.id, source: "preference" };
     }
   }
 
@@ -205,6 +219,7 @@ export function matchCalendarId(
   calendars: CalendarInfo[],
   suggestedCalendar?: string | null,
   defaultCalendarPref?: string,
+  savedDefaultCalendarId?: string | null,
 ): string | undefined {
-  return resolveCalendarSelection(calendars, suggestedCalendar, defaultCalendarPref).calendarId;
+  return resolveCalendarSelection(calendars, suggestedCalendar, defaultCalendarPref, savedDefaultCalendarId).calendarId;
 }

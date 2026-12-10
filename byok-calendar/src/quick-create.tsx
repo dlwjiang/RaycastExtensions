@@ -1,5 +1,6 @@
 import { getPreferenceValues, LaunchProps, openExtensionPreferences, showHUD, showToast, Toast } from "@raycast/api";
 import { formatEventSummary, parseDateInput, resolveCalendarSelection } from "./date-utils";
+import { getEffectiveDefaultCalendar } from "./default-calendar";
 import { createCalendarEvent, listCalendars } from "./eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "./llm";
 
@@ -23,9 +24,17 @@ export default async function Command(props: LaunchProps<{ arguments: Arguments.
 
   let created;
   try {
-    const calendars = await listCalendars();
+    const [calendars, effectiveDefault] = await Promise.all([
+      listCalendars(),
+      getEffectiveDefaultCalendar(prefs.defaultCalendar),
+    ]);
     const parsed = await parseNaturalLanguageEvent(input, prefs, calendars);
-    const selection = resolveCalendarSelection(calendars, parsed.suggestedCalendar, prefs.defaultCalendar);
+    const selection = resolveCalendarSelection(
+      calendars,
+      parsed.suggestedCalendar,
+      effectiveDefault.prefsDefaultCalendar,
+      effectiveDefault.savedCalendarId,
+    );
 
     if (selection.ambiguousMatches && selection.ambiguousMatches.length > 0) {
       const names = selection.ambiguousMatches.map((c) => `${c.title} (${c.source})`).join(", ");

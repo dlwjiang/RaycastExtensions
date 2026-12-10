@@ -25,9 +25,11 @@ import {
   parseDateInput,
   resolveCalendarSelection,
 } from "../date-utils";
+import { getEffectiveDefaultCalendar, saveDefaultCalendarId } from "../default-calendar";
 import { createCalendarEvent, EventKitError, listCalendarEvents, listCalendars } from "../eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "../llm";
 import { CalendarInfo, ExistingCalendarEvent, ParsedEvent } from "../types";
+import { DefaultCalendarPicker } from "./DefaultCalendarPicker";
 import {
   computeContextWindow,
   computeDayTransitionFrame,
@@ -233,7 +235,13 @@ async function buildDraftFromParsed(
 ): Promise<EventDraft> {
   const parsedStart = parseDateInput(parsed.startDate, parsed.isAllDay);
   const parsedEnd = parseDateInput(parsed.endDate, parsed.isAllDay);
-  const selection = resolveCalendarSelection(availableCalendars, parsed.suggestedCalendar, defaultCalendar);
+  const effectiveDefault = await getEffectiveDefaultCalendar(defaultCalendar);
+  const selection = resolveCalendarSelection(
+    availableCalendars,
+    parsed.suggestedCalendar,
+    effectiveDefault.prefsDefaultCalendar,
+    effectiveDefault.savedCalendarId,
+  );
   let calendarId = "";
   if (selection.calendarId) {
     calendarId = selection.calendarId;
@@ -599,7 +607,10 @@ function EditEventForm({
   const handleReloadCalendars = useCallback(
     async (showSuccessToast = true) => {
       try {
-        const loaded = await listCalendars();
+        const [loaded, effectiveDefault] = await Promise.all([
+          listCalendars(),
+          getEffectiveDefaultCalendar(prefs.defaultCalendar),
+        ]);
         setCalendars(loaded);
         setCalendarError(null);
         onCalendarsReloaded(loaded, null);
@@ -607,7 +618,12 @@ function EditEventForm({
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
           }
-          const resolved = resolveCalendarSelection(loaded, null, prefs.defaultCalendar);
+          const resolved = resolveCalendarSelection(
+            loaded,
+            null,
+            effectiveDefault.prefsDefaultCalendar,
+            effectiveDefault.savedCalendarId,
+          );
           return { ...prev, calendarId: resolved.calendarId ?? "" };
         });
         if (showSuccessToast) {
@@ -679,6 +695,19 @@ function EditEventForm({
                   setCalendars(loaded);
                   setCalendarError(err);
                   onCalendarsReloaded(loaded, err);
+                }}
+              />
+            }
+          />
+          <Action.Push
+            title="Set Default Calendar"
+            icon={Icon.Star}
+            target={
+              <DefaultCalendarPicker
+                onSelected={(cal) => {
+                  if (cal) {
+                    updateDraft((prev) => ({ ...prev, calendarId: cal.id }));
+                  }
                 }}
               />
             }
@@ -938,13 +967,21 @@ function ConfirmEventView({
   const reloadCalendars = useCallback(
     async (showSuccessToast = false) => {
       try {
-        const loaded = await listCalendars();
+        const [loaded, effectiveDefault] = await Promise.all([
+          listCalendars(),
+          getEffectiveDefaultCalendar(prefs.defaultCalendar),
+        ]);
         handleCalendarsSync(loaded, null);
         setDraft((prev) => {
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
           }
-          const resolved = resolveCalendarSelection(loaded, null, prefs.defaultCalendar);
+          const resolved = resolveCalendarSelection(
+            loaded,
+            null,
+            effectiveDefault.prefsDefaultCalendar,
+            effectiveDefault.savedCalendarId,
+          );
           return { ...prev, calendarId: resolved.calendarId ?? "" };
         });
         if (showSuccessToast) {
@@ -1731,14 +1768,42 @@ function ConfirmEventView({
             />
             {calendars.length > 0 && (
               <ActionPanel.Submenu title="Switch Calendar" icon={Icon.Tray} shortcut={{ modifiers: ["cmd"], key: "l" }}>
-                {calendars.map((cal) => (
-                  <Action
-                    key={cal.id}
-                    title={cal.source ? `${cal.title} (${cal.source})` : cal.title}
-                    icon={{ source: cal.id === draft.calendarId ? Icon.CheckCircle : Icon.Dot, tintColor: cal.color }}
-                    onAction={() => setDraft((prev) => ({ ...prev, calendarId: cal.id }))}
-                  />
-                ))}
+                <ActionPanel.Section title="For This Event">
+                  {calendars.map((cal) => (
+                    <Action
+                      key={cal.id}
+                      title={cal.source ? `${cal.title} (${cal.source})` : cal.title}
+                      icon={{
+                        source: cal.id === draft.calendarId ? Icon.CheckCircle : Icon.Dot,
+                        tintColor: cal.color,
+                      }}
+                      onAction={() => setDraft((prev) => ({ ...prev, calendarId: cal.id }))}
+                    />
+                  ))}
+                </ActionPanel.Section>
+                {selectedCalendar && (
+                  <ActionPanel.Section title="Default">
+                    <Action
+                      title={`Set "${selectedCalendar.title}" as Default`}
+                      icon={Icon.Star}
+                      onAction={async () => {
+                        try {
+                          await saveDefaultCalendarId(selectedCalendar.id, prefs.defaultCalendar);
+                          const label = selectedCalendar.source
+                            ? `${selectedCalendar.title} (${selectedCalendar.source})`
+                            : selectedCalendar.title;
+                          await showToast({
+                            style: Toast.Style.Success,
+                            title: "Default calendar updated",
+                            message: label,
+                          });
+                        } catch (err) {
+                          await showFailureToast(err, { title: "Failed to save default calendar" });
+                        }
+                      }}
+                    />
+                  </ActionPanel.Section>
+                )}
               </ActionPanel.Submenu>
             )}
             <ActionPanel.Submenu
@@ -1786,6 +1851,19 @@ function ConfirmEventView({
               icon={Icon.ArrowClockwise}
               shortcut={{ modifiers: ["cmd", "shift"], key: "r" }}
               onAction={() => void handleReparse()}
+            />
+            <Action.Push
+              title="Set Default Calendar"
+              icon={Icon.Star}
+              target={
+                <DefaultCalendarPicker
+                  onSelected={(cal) => {
+                    if (cal) {
+                      setDraft((prev) => ({ ...prev, calendarId: cal.id }));
+                    }
+                  }}
+                />
+              }
             />
             <Action
               title="Retry Calendar Access"
@@ -2096,6 +2174,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
             shortcut={{ modifiers: ["cmd", "shift"], key: "s" }}
             onAction={() => void handleLoadSelection()}
           />
+          <Action.Push title="Set Default Calendar" icon={Icon.Star} target={<DefaultCalendarPicker />} />
           <Action
             title="Retry Calendar Access"
             icon={Icon.ArrowClockwise}

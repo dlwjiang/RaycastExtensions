@@ -47,6 +47,12 @@
       "title": "Create Event from Selected Text",
       "description": "Parse highlighted text into a calendar event using your own LLM key.",
       "mode": "view"
+    },
+    {
+      "name": "set-default-calendar",
+      "title": "Set Default Calendar",
+      "description": "Pick your default macOS or Google calendar from your synced calendars.",
+      "mode": "view"
     }
   ],
   "preferences": [
@@ -139,60 +145,12 @@
       "placeholder": "Leave blank to use Model dropdown"
     },
     {
-      "name": "openaiApiKey",
-      "type": "password",
-      "required": false,
-      "title": "OpenAI API Key",
-      "description": "Used only when Provider is OpenAI (stored in Raycast's encrypted password preference).",
-      "placeholder": "sk-..."
-    },
-    {
-      "name": "anthropicApiKey",
-      "type": "password",
-      "required": false,
-      "title": "Anthropic API Key",
-      "description": "Used only when Provider is Anthropic (Claude).",
-      "placeholder": "sk-ant-..."
-    },
-    {
-      "name": "geminiApiKey",
-      "type": "password",
-      "required": false,
-      "title": "Google Gemini API Key",
-      "description": "Used only when Provider is Google Gemini.",
-      "placeholder": "AIza..."
-    },
-    {
-      "name": "openrouterApiKey",
-      "type": "password",
-      "required": false,
-      "title": "OpenRouter API Key",
-      "description": "Used only when Provider is OpenRouter.",
-      "placeholder": "sk-or-..."
-    },
-    {
-      "name": "customBaseUrl",
-      "type": "textfield",
-      "required": false,
-      "title": "Custom Base URL",
-      "description": "Used only when Provider is Custom OpenAI-Compatible. Non-localhost URLs must use https://.",
-      "placeholder": "http://localhost:11434/v1"
-    },
-    {
-      "name": "customApiKey",
-      "type": "password",
-      "required": false,
-      "title": "Custom Endpoint API Key (Optional)",
-      "description": "Used only when Provider is Custom OpenAI-Compatible. Leave blank for local Ollama.",
-      "placeholder": "Optional bearer token"
-    },
-    {
       "name": "defaultCalendar",
       "type": "textfield",
       "required": false,
       "title": "Default Calendar Name",
-      "description": "Name of your preferred calendar (e.g. Personal, Work, or \"Calendar (Google)\"). Leave blank for macOS default.",
-      "placeholder": "e.g. Personal or Personal (Google)"
+      "description": "Preferred calendar name (e.g. Personal, Work, or \"Calendar (Google)\"). Or use the \"Set Default Calendar\" command to pick from your synced calendars.",
+      "placeholder": "e.g. Personal or Calendar (Google)"
     },
     {
       "name": "defaultDurationMinutes",
@@ -257,6 +215,54 @@
           "value": "60"
         }
       ]
+    },
+    {
+      "name": "openaiApiKey",
+      "type": "password",
+      "required": false,
+      "title": "OpenAI API Key",
+      "description": "Used only when Provider is OpenAI (stored in Raycast's encrypted password preference).",
+      "placeholder": "sk-..."
+    },
+    {
+      "name": "anthropicApiKey",
+      "type": "password",
+      "required": false,
+      "title": "Anthropic API Key",
+      "description": "Used only when Provider is Anthropic (Claude).",
+      "placeholder": "sk-ant-..."
+    },
+    {
+      "name": "geminiApiKey",
+      "type": "password",
+      "required": false,
+      "title": "Google Gemini API Key",
+      "description": "Used only when Provider is Google Gemini.",
+      "placeholder": "AIza..."
+    },
+    {
+      "name": "openrouterApiKey",
+      "type": "password",
+      "required": false,
+      "title": "OpenRouter API Key",
+      "description": "Used only when Provider is OpenRouter.",
+      "placeholder": "sk-or-..."
+    },
+    {
+      "name": "customBaseUrl",
+      "type": "textfield",
+      "required": false,
+      "title": "Custom Base URL",
+      "description": "Used only when Provider is Custom OpenAI-Compatible. Non-localhost URLs must use https://.",
+      "placeholder": "http://localhost:11434/v1"
+    },
+    {
+      "name": "customApiKey",
+      "type": "password",
+      "required": false,
+      "title": "Custom Endpoint API Key (Optional)",
+      "description": "Used only when Provider is Custom OpenAI-Compatible. Leave blank for local Ollama.",
+      "placeholder": "Optional bearer token"
     }
   ],
   "dependencies": {

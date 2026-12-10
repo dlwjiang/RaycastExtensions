@@ -907,3 +907,31 @@ test("forceDayView renders single-day timeline for future dates both clear and c
   assert.ok(conflictDay.svg.includes("60m Overlap"));
   assert.ok(conflictDay.svg.includes("Tennis"));
 });
+
+test("resolveCalendarSelection honors savedDefaultCalendarId and falls back cleanly if removed", () => {
+  const cals = [
+    { id: "c-icloud", title: "Calendar", source: "iCloud", color: "#3B82F6", isDefault: true },
+    { id: "c-google", title: "Calendar", source: "Google", color: "#10B981", isDefault: false },
+    { id: "c-work", title: "Work", source: "Google", color: "#8B5CF6", isDefault: false },
+  ];
+
+  // Saved default calendar ID beats system default
+  const savedHit = resolveCalendarSelection(cals, null, undefined, "c-google");
+  assert.equal(savedHit.calendarId, "c-google");
+  assert.equal(savedHit.source, "preference");
+
+  // Saved default calendar ID also disambiguates ambiguous LLM suggestions
+  const narrowed = resolveCalendarSelection(cals, "Calendar", undefined, "c-google");
+  assert.equal(narrowed.calendarId, "c-google");
+  assert.equal(narrowed.source, "suggested");
+
+  // Explicit unambiguous LLM suggestion still overrides saved default
+  const explicit = resolveCalendarSelection(cals, "Work", undefined, "c-google");
+  assert.equal(explicit.calendarId, "c-work");
+  assert.equal(explicit.source, "suggested");
+
+  // Missing/deleted saved calendar ID falls back gracefully to system default
+  const stale = resolveCalendarSelection(cals, null, undefined, "c-deleted");
+  assert.equal(stale.calendarId, "c-icloud");
+  assert.equal(stale.source, "default");
+});
