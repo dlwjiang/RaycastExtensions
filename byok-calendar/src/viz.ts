@@ -266,12 +266,17 @@ function addDays(d: Date, days: number): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, d.getHours(), d.getMinutes(), d.getSeconds(), 0);
 }
 
-function isSameWeekAsNow(date: Date, now: Date): boolean {
+function computeRollingWeekOrigin(targetDate: Date, now: Date): Date {
   const todayStart = startOfLocalDay(now);
-  const sunStart = addDays(todayStart, -todayStart.getDay());
-  const satEnd = addDays(sunStart, 6);
-  const targetStart = startOfLocalDay(date);
-  return targetStart.getTime() >= sunStart.getTime() && targetStart.getTime() <= satEnd.getTime();
+  const targetStart = startOfLocalDay(targetDate);
+  const delta = diffCalendarDays(todayStart, targetStart);
+  if (delta < 0) {
+    return targetStart;
+  }
+  if (delta <= 6) {
+    return todayStart;
+  }
+  return addDays(targetStart, -3);
 }
 
 function diffCalendarDays(a: Date, b: Date): number {
@@ -392,12 +397,11 @@ export function computeContextWindow(
   const deltaDays = diffCalendarDays(now, startDate);
   const spanDays = Math.max(1, diffCalendarDays(startDate, endDate) + 1);
 
-  if ((isSameWeekAsNow(startDate, now) || (deltaDays >= -2 && deltaDays <= 7)) && spanDays <= 2) {
-    // Cover the surrounding week cleanly
-    const base = startOfLocalDay(startDate);
-    const sunOffset = base.getDay();
-    const weekStart = addDays(base, -Math.max(sunOffset, 2));
-    const weekEnd = addDays(weekStart, 13);
+  if (deltaDays >= -2 && deltaDays <= 6 && spanDays <= 2) {
+    // Stable rolling window anchored to Today so nudging within the week reuses the same fetch
+    const todayStart = startOfLocalDay(now);
+    const weekStart = addDays(todayStart, -2);
+    const weekEnd = addDays(todayStart, 8);
     return {
       windowStart: formatLocalISO(weekStart),
       windowEnd: formatLocalISO(new Date(weekEnd.getFullYear(), weekEnd.getMonth(), weekEnd.getDate(), 23, 59, 59)),
@@ -1117,15 +1121,8 @@ function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
     p.blueBorder,
   );
 
-  // Build 7-day window anchored to Sunday of the target's week when in the current week, else rolling 7 days from Today
-  const todayStart = startOfLocalDay(now);
-  const targetStart = startOfLocalDay(input.startDate);
-  const sunOfTarget = addDays(targetStart, -targetStart.getDay());
-  const windowOrigin = isSameWeekAsNow(input.startDate, now)
-    ? sunOfTarget
-    : diffCalendarDays(todayStart, targetStart) < 0
-      ? addDays(targetStart, -1)
-      : todayStart;
+  // Rolling 7-day window starting on Today for upcoming events (no wasted past days)
+  const windowOrigin = computeRollingWeekOrigin(input.startDate, now);
 
   const todayKey = formatLocalDateOnly(now);
   const targetKey = formatLocalDateOnly(input.startDate);
@@ -1261,14 +1258,8 @@ function renderWeekDayZoomSvg(
   );
 
   // Anchor the 7-day strip using the week-side date so columns match renderWeekTimedSvg identically.
-  const todayStart = startOfLocalDay(now);
   const weekDate = parseDateInput(zoom.weekDayKey, true);
-  const sunOfWeek = addDays(weekDate, -weekDate.getDay());
-  const windowOrigin = isSameWeekAsNow(weekDate, now)
-    ? sunOfWeek
-    : diffCalendarDays(todayStart, weekDate) < 0
-      ? addDays(weekDate, -1)
-      : todayStart;
+  const windowOrigin = computeRollingWeekOrigin(weekDate, now);
 
   const todayKey = formatLocalDateOnly(now);
   const days = Array.from({ length: 7 }, (_, i) => {
@@ -1576,17 +1567,9 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
     p.coralBorder,
   );
 
-  const todayStart = startOfLocalDay(now);
-  const targetStart = startOfLocalDay(input.startDate);
-  const sunOfTarget = addDays(targetStart, -targetStart.getDay());
   const todayKey = formatLocalDateOnly(now);
   const targetKey = formatLocalDateOnly(input.startDate);
-  const delta = diffCalendarDays(todayStart, targetStart);
-  const origin = isSameWeekAsNow(input.startDate, now)
-    ? sunOfTarget
-    : delta >= 0 && delta <= 6
-      ? todayStart
-      : addDays(targetStart, -3);
+  const origin = computeRollingWeekOrigin(input.startDate, now);
 
   const pad = 4;
   const gap = 8;
@@ -2149,13 +2132,13 @@ export function renderEventVisualization(input: VizInput): VizResult {
     svg = input.weekDayZoom
       ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
       : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
-  } else if ((isSameWeekAsNow(input.startDate, now) || (deltaDays >= -2 && deltaDays <= 6)) && !input.isAllDay) {
+  } else if (deltaDays >= -2 && deltaDays <= 6 && !input.isAllDay) {
     kind = "week-timed";
     label = "7-Day Week View";
     svg = input.weekDayZoom
       ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
       : renderWeekTimedSvg(input, p, now);
-  } else if ((isSameWeekAsNow(input.startDate, now) || (deltaDays >= -2 && deltaDays <= 6)) && input.isAllDay) {
+  } else if (deltaDays >= -2 && deltaDays <= 6 && input.isAllDay) {
     kind = "week-allday";
     label = "7-Day Strip";
     svg = renderWeekAllDaySvg(input, p, now);

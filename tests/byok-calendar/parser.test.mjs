@@ -757,3 +757,27 @@ test("renderEventVisualization does not claim clear schedule while loading or er
   assert.ok(errorViz.svg.includes("Schedule unavailable"));
   assert.ok(!errorViz.svg.includes("Clear ·"));
 });
+
+test("7-day week view starts on Today as the first column for upcoming events", () => {
+  // Friday Dec 11 -> Tomorrow is Saturday Dec 12: first column must be FRI 11, not SUN 6
+  const now = new Date(2026, 11, 11, 1, 5, 0);
+  const viz = renderEventVisualization({
+    title: "Dinner with Bob",
+    startDate: new Date(2026, 11, 12, 21, 0, 0),
+    endDate: new Date(2026, 11, 12, 22, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+
+  assert.equal(viz.kind, "week-timed");
+  const friIdx = viz.svg.indexOf(">FRI<");
+  const satIdx = viz.svg.indexOf(">SAT<");
+  const sunIdx = viz.svg.indexOf(">SUN<");
+  const thuIdx = viz.svg.indexOf(">THU<");
+  assert.ok(friIdx > 0 && friIdx < satIdx && satIdx < sunIdx && sunIdx < thuIdx);
+  // Should not show past Sunday Dec 6
+  assert.ok(!viz.svg.includes(">6<"));
+  assert.ok(viz.svg.includes(">17<"));
+});

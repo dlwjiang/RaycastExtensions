@@ -107,18 +107,6 @@ interface TimedViewSnapshot {
   overlapLabel?: string;
 }
 
-function isSameCalendarWeek(date: Date, now: Date): boolean {
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-  const sunStart = new Date(
-    todayStart.getFullYear(),
-    todayStart.getMonth(),
-    todayStart.getDate() - todayStart.getDay(),
-  );
-  const satEnd = new Date(sunStart.getFullYear(), sunStart.getMonth(), sunStart.getDate() + 6);
-  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0, 0);
-  return targetStart.getTime() >= sunStart.getTime() && targetStart.getTime() <= satEnd.getTime();
-}
-
 function diffDaysLocal(a: Date, b: Date): number {
   const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
   const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
@@ -1143,10 +1131,7 @@ function ConfirmEventView({
       targetKind = "conflict";
     } else if (isPlainSingleDayTimed && dayKey === todayKey) {
       targetKind = "same-day";
-    } else if (
-      isPlainSingleDayTimed &&
-      (isSameCalendarWeek(draft.startDate, now) || (deltaDays >= -2 && deltaDays <= 6))
-    ) {
+    } else if (isPlainSingleDayTimed && deltaDays >= -2 && deltaDays <= 6) {
       targetKind = "week-timed";
     }
 
