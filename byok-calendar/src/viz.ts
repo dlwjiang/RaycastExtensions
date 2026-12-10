@@ -76,6 +76,7 @@ export interface VizInput {
   timeAxis?: TimeAxisWindow | null;
   dayTransition?: DayLayoutTransition | null;
   weekDayZoom?: WeekDayZoomTransition | null;
+  forceDayView?: boolean;
 }
 
 export interface ConflictAnalysis {
@@ -2145,7 +2146,11 @@ export function renderEventVisualization(input: VizInput): VizResult {
   let label: string;
   let svg: string;
 
-  if (!input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
+  if (input.forceDayView && !input.isAllDay) {
+    kind = conflicts.overlappingTimed.length > 0 ? "conflict" : "same-day";
+    label = conflicts.overlappingTimed.length > 0 ? "Conflict Warning" : "Day Timeline";
+    svg = renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+  } else if (!input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
     kind = "conflict";
     label = "Conflict Warning";
     svg = input.weekDayZoom

@@ -861,3 +861,49 @@ test("conflicts more than a week out stay in month/far view instead of jumping i
 
   assert.equal(nearConflict.kind, "conflict");
 });
+
+test("forceDayView renders single-day timeline for future dates both clear and conflicting", () => {
+  const now = new Date(2026, 11, 11, 1, 5, 0);
+  const start = new Date(2026, 11, 20, 20, 0, 0);
+  const end = new Date(2026, 11, 20, 21, 0, 0);
+
+  const clearDay = renderEventVisualization({
+    title: "Dinner with Bob",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    forceDayView: true,
+  });
+  assert.equal(clearDay.kind, "same-day");
+  assert.equal(clearDay.label, "Day Timeline");
+  assert.ok(clearDay.svg.includes("8 PM"));
+  assert.ok(clearDay.svg.includes("In 9 days"));
+  assert.ok(!clearDay.svg.includes("NOW "));
+
+  const conflictDay = renderEventVisualization({
+    title: "Dinner with Bob",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "e-nextwk",
+        title: "Tennis",
+        startDate: new Date(2026, 11, 20, 19, 30, 0).toISOString(),
+        endDate: new Date(2026, 11, 20, 21, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Calendar",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+    forceDayView: true,
+  });
+  assert.equal(conflictDay.kind, "conflict");
+  assert.ok(conflictDay.svg.includes("60m Overlap"));
+  assert.ok(conflictDay.svg.includes("Tennis"));
+});

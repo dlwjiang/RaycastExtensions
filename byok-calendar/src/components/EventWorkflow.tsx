@@ -828,6 +828,13 @@ interface ConfirmEventViewProps {
   prefs: Preferences;
   modelLabel: string;
   isRoot: boolean;
+  forceDayView?: boolean;
+  initialSchedule?: {
+    windowStart: string;
+    windowEnd: string;
+    events: ExistingCalendarEvent[];
+  };
+  onDraftSync?: (draft: EventDraft) => void;
   onCalendarsReloaded?: (calendars: CalendarInfo[], error: string | null) => void;
   onPromptUpdated?: (promptText: string) => void;
 }
@@ -839,6 +846,9 @@ function ConfirmEventView({
   prefs,
   modelLabel,
   isRoot,
+  forceDayView = false,
+  initialSchedule,
+  onDraftSync,
   onCalendarsReloaded,
   onPromptUpdated,
 }: ConfirmEventViewProps) {
@@ -857,12 +867,21 @@ function ConfirmEventView({
   const isParsingRef = useRef<boolean>(false);
   const activeAbortRef = useRef<AbortController | null>(null);
   const parseRequestIdRef = useRef<number>(0);
+  const didMountDraftSyncRef = useRef<boolean>(false);
 
   useEffect(() => {
     return () => {
       activeAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!didMountDraftSyncRef.current) {
+      didMountDraftSyncRef.current = true;
+      return;
+    }
+    onDraftSync?.(draft);
+  }, [draft, onDraftSync]);
 
   const selectedCalendar = useMemo(
     () => calendars.find((c) => c.id === draft.calendarId) ?? null,
@@ -875,6 +894,11 @@ function ConfirmEventView({
     [draft.startDate, draft.endDate, draft.isAllDay],
   );
 
+  const matchesInitialSchedule = Boolean(
+    initialSchedule &&
+    initialSchedule.windowStart === contextWindow.windowStart &&
+    initialSchedule.windowEnd === contextWindow.windowEnd,
+  );
   const canFetchSchedule = Boolean(!calendarError && calendars.length > 0);
   const {
     data: fetchedExistingEvents,
@@ -885,20 +909,21 @@ function ConfirmEventView({
     async (windowStart: string, windowEnd: string) => listCalendarEvents(windowStart, windowEnd),
     [contextWindow.windowStart, contextWindow.windowEnd],
     {
-      execute: canFetchSchedule,
+      execute: canFetchSchedule && !matchesInitialSchedule,
     },
   );
 
+  const resolvedExistingEvents = matchesInitialSchedule ? initialSchedule!.events : fetchedExistingEvents;
   const scheduleStatus: ScheduleStatus =
-    calendarError || scheduleError
+    calendarError || (!matchesInitialSchedule && scheduleError)
       ? "error"
-      : !canFetchSchedule || isScheduleLoading || fetchedExistingEvents === undefined
+      : !matchesInitialSchedule && (!canFetchSchedule || isScheduleLoading || resolvedExistingEvents === undefined)
         ? "loading"
         : "ready";
 
   const existingEvents: ExistingCalendarEvent[] = useMemo(
-    () => (scheduleStatus === "ready" ? (fetchedExistingEvents ?? []) : []),
-    [fetchedExistingEvents, scheduleStatus],
+    () => (scheduleStatus === "ready" ? (resolvedExistingEvents ?? []) : []),
+    [resolvedExistingEvents, scheduleStatus],
   );
 
   const handleCalendarsSync = useCallback(
@@ -1128,7 +1153,9 @@ function ConfirmEventView({
 
     const isNearTerm = deltaDays >= -2 && deltaDays <= 6;
     let targetKind: "conflict" | "same-day" | "week-timed" | null = null;
-    if (hasTimedConflict && isNearTerm) {
+    if (forceDayView) {
+      targetKind = hasTimedConflict ? "conflict" : "same-day";
+    } else if (hasTimedConflict && isNearTerm) {
       targetKind = "conflict";
     } else if (isPlainSingleDayTimed && dayKey === todayKey) {
       targetKind = "same-day";
@@ -1305,6 +1332,7 @@ function ConfirmEventView({
     draft.alternateDates,
     existingEvents,
     activeVizTransition,
+    forceDayView,
   ]);
 
   useEffect(() => {
@@ -1358,6 +1386,7 @@ function ConfirmEventView({
       timeAxis: stableAxis,
       dayTransition: vizTransitionPlan.dayFrame,
       weekDayZoom: vizTransitionPlan.zoomFrame,
+      forceDayView,
     });
   }, [
     draft.title,
@@ -1374,7 +1403,41 @@ function ConfirmEventView({
     scheduleStatus,
     vizTransitionPlan.dayFrame,
     vizTransitionPlan.zoomFrame,
+    forceDayView,
   ]);
+
+  const handleChildDraftSync = useCallback((nextDraft: EventDraft) => {
+    setDraft(nextDraft);
+    prevTimedViewRef.current = null;
+    setActiveVizTransition(null);
+  }, []);
+
+  const canOpenDayView =
+    !forceDayView && !draft.isAllDay && (viz.kind === "month" || viz.kind === "far" || viz.kind === "ambiguous");
+
+  const dayViewTarget = (
+    <ConfirmEventView
+      initialDraft={draft}
+      calendars={calendars}
+      calendarError={calendarError}
+      prefs={prefs}
+      modelLabel={modelLabel}
+      isRoot={false}
+      forceDayView
+      initialSchedule={
+        scheduleStatus === "ready"
+          ? {
+              windowStart: contextWindow.windowStart,
+              windowEnd: contextWindow.windowEnd,
+              events: existingEvents,
+            }
+          : undefined
+      }
+      onDraftSync={handleChildDraftSync}
+      onCalendarsReloaded={handleCalendarsSync}
+      onPromptUpdated={onPromptUpdated}
+    />
+  );
 
   const editFormTarget = (
     <EditEventForm
@@ -1430,13 +1493,13 @@ function ConfirmEventView({
   const markdownParts = [`![Calendar preview](${viz.dataUri})`];
   if (calendarError) {
     markdownParts.push(`\n> **Calendar access needed:** ${calendarError} Press \`⌘⇧C\` to retry.`);
-  } else if (scheduleError) {
+  } else if (!matchesInitialSchedule && scheduleError) {
     markdownParts.push(`\n> **Schedule unavailable:** Could not load nearby events to check for conflicts.`);
   }
 
   return (
     <Detail
-      isLoading={isBusy || isScheduleLoading}
+      isLoading={isBusy || (!matchesInitialSchedule && isScheduleLoading)}
       markdown={markdownParts.join("\n")}
       metadata={
         <Detail.Metadata>
@@ -1559,6 +1622,13 @@ function ConfirmEventView({
               text={draft.isAllDay ? "⌘⇧A Timed" : "⌘⇧A All-Day"}
               onAction={handleToggleAllDay}
             />
+            {canOpenDayView && (
+              <Detail.Metadata.TagList.Item
+                text="↵ Day View"
+                color={hasConflict ? Color.Orange : Color.Green}
+                onAction={() => push(dayViewTarget)}
+              />
+            )}
             <Detail.Metadata.TagList.Item text="⌘E Edit" color={Color.Blue} onAction={() => push(editFormTarget)} />
           </Detail.Metadata.TagList>
         </Detail.Metadata>
@@ -1566,7 +1636,14 @@ function ConfirmEventView({
       actions={
         <ActionPanel>
           <ActionPanel.Section title="Confirm">
-            <Action title={primarySaveTitle} icon={Icon.CheckCircle} onAction={() => void handleSave()} />
+            {canOpenDayView ? (
+              <>
+                <Action.Push title="Open Day View" icon={Icon.Clock} target={dayViewTarget} />
+                <Action title={primarySaveTitle} icon={Icon.CheckCircle} onAction={() => void handleSave()} />
+              </>
+            ) : (
+              <Action title={primarySaveTitle} icon={Icon.CheckCircle} onAction={() => void handleSave()} />
+            )}
             {hasConflict && viz.conflicts.nextFreeStart && (
               <Action
                 title={`Snap to Next Free Slot (${formatTimeShort(viz.conflicts.nextFreeStart)})`}
@@ -1681,7 +1758,15 @@ function ConfirmEventView({
           </ActionPanel.Section>
 
           <ActionPanel.Section title="Prompt & Settings">
-            {isRoot ? (
+            {forceDayView && (
+              <Action
+                title="Back to Calendar View"
+                icon={Icon.Calendar}
+                shortcut={{ modifiers: ["cmd"], key: "b" }}
+                onAction={pop}
+              />
+            )}
+            {isRoot || forceDayView ? (
               <Action.Push
                 title="Refine Prompt"
                 icon={Icon.Message}
