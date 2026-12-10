@@ -145,14 +145,6 @@
       "placeholder": "Leave blank to use Model dropdown"
     },
     {
-      "name": "defaultCalendar",
-      "type": "textfield",
-      "required": false,
-      "title": "Default Calendar Name",
-      "description": "Preferred calendar name (e.g. Personal, Work, or \"Calendar (Google)\"). Or use the \"Set Default Calendar\" command to pick from your synced calendars.",
-      "placeholder": "e.g. Personal or Calendar (Google)"
-    },
-    {
       "name": "defaultDurationMinutes",
       "type": "dropdown",
       "required": false,

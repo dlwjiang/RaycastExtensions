@@ -25,7 +25,7 @@ import {
   parseDateInput,
   resolveCalendarSelection,
 } from "../date-utils";
-import { getEffectiveDefaultCalendar, saveDefaultCalendarId } from "../default-calendar";
+import { getSavedDefaultCalendar, saveDefaultCalendar } from "../default-calendar";
 import { createCalendarEvent, EventKitError, listCalendarEvents, listCalendars } from "../eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "../llm";
 import { CalendarInfo, ExistingCalendarEvent, ParsedEvent } from "../types";
@@ -231,16 +231,15 @@ async function buildDraftFromParsed(
   parsed: ParsedEvent,
   promptText: string,
   availableCalendars: CalendarInfo[],
-  defaultCalendar?: string,
 ): Promise<EventDraft> {
   const parsedStart = parseDateInput(parsed.startDate, parsed.isAllDay);
   const parsedEnd = parseDateInput(parsed.endDate, parsed.isAllDay);
-  const effectiveDefault = await getEffectiveDefaultCalendar(defaultCalendar);
+  const savedDefault = await getSavedDefaultCalendar();
   const selection = resolveCalendarSelection(
     availableCalendars,
     parsed.suggestedCalendar,
-    effectiveDefault.prefsDefaultCalendar,
-    effectiveDefault.savedCalendarId,
+    savedDefault.calendarLabel,
+    savedDefault.calendarId,
   );
   let calendarId = "";
   if (selection.calendarId) {
@@ -454,7 +453,7 @@ function RefinePromptForm({
         if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
           return;
         }
-        const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars, prefs.defaultCalendar);
+        const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars);
         toast.style = Toast.Style.Success;
         toast.title = "Ready to confirm";
         toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
@@ -607,10 +606,7 @@ function EditEventForm({
   const handleReloadCalendars = useCallback(
     async (showSuccessToast = true) => {
       try {
-        const [loaded, effectiveDefault] = await Promise.all([
-          listCalendars(),
-          getEffectiveDefaultCalendar(prefs.defaultCalendar),
-        ]);
+        const [loaded, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
         setCalendars(loaded);
         setCalendarError(null);
         onCalendarsReloaded(loaded, null);
@@ -618,12 +614,7 @@ function EditEventForm({
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
           }
-          const resolved = resolveCalendarSelection(
-            loaded,
-            null,
-            effectiveDefault.prefsDefaultCalendar,
-            effectiveDefault.savedCalendarId,
-          );
+          const resolved = resolveCalendarSelection(loaded, null, savedDefault.calendarLabel, savedDefault.calendarId);
           return { ...prev, calendarId: resolved.calendarId ?? "" };
         });
         if (showSuccessToast) {
@@ -642,7 +633,7 @@ function EditEventForm({
         });
       }
     },
-    [calendars, onCalendarsReloaded, prefs.defaultCalendar, updateDraft],
+    [calendars, onCalendarsReloaded, updateDraft],
   );
 
   const handleSave = async () => {
@@ -747,7 +738,16 @@ function EditEventForm({
           id="calendarId"
           title="Calendar"
           value={draft.calendarId}
-          onChange={(value) => updateDraft((prev) => ({ ...prev, calendarId: value }))}
+          onChange={(value) => {
+            if (value === draft.calendarId) return;
+            updateDraft((prev) => ({ ...prev, calendarId: value }));
+            const chosen = calendars.find((c) => c.id === value);
+            if (chosen) {
+              void saveDefaultCalendar(chosen).catch((err) => {
+                void showFailureToast(err, { title: "Failed to save default calendar" });
+              });
+            }
+          }}
         >
           {!draft.calendarId && <Form.Dropdown.Item value="" title="Select a calendar…" />}
           {calendars.map((cal) => (
@@ -967,21 +967,13 @@ function ConfirmEventView({
   const reloadCalendars = useCallback(
     async (showSuccessToast = false) => {
       try {
-        const [loaded, effectiveDefault] = await Promise.all([
-          listCalendars(),
-          getEffectiveDefaultCalendar(prefs.defaultCalendar),
-        ]);
+        const [loaded, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
         handleCalendarsSync(loaded, null);
         setDraft((prev) => {
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
           }
-          const resolved = resolveCalendarSelection(
-            loaded,
-            null,
-            effectiveDefault.prefsDefaultCalendar,
-            effectiveDefault.savedCalendarId,
-          );
+          const resolved = resolveCalendarSelection(loaded, null, savedDefault.calendarLabel, savedDefault.calendarId);
           return { ...prev, calendarId: resolved.calendarId ?? "" };
         });
         if (showSuccessToast) {
@@ -999,7 +991,7 @@ function ConfirmEventView({
         });
       }
     },
-    [calendars, handleCalendarsSync, prefs.defaultCalendar],
+    [calendars, handleCalendarsSync],
   );
 
   const applyNewDraft = useCallback(
@@ -1037,7 +1029,7 @@ function ConfirmEventView({
       if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
         return;
       }
-      const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars, prefs.defaultCalendar);
+      const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars);
       applyNewDraft(nextDraft);
       toast.style = Toast.Style.Success;
       toast.title = "Ready to confirm";
@@ -1556,7 +1548,12 @@ function ConfirmEventView({
                     ? () => {
                         const idx = calendars.findIndex((c) => c.id === draft.calendarId);
                         const next = calendars[(idx + 1) % calendars.length];
-                        if (next) setDraft((prev) => ({ ...prev, calendarId: next.id }));
+                        if (next) {
+                          setDraft((prev) => ({ ...prev, calendarId: next.id }));
+                          void saveDefaultCalendar(next).catch((err) => {
+                            void showFailureToast(err, { title: "Failed to save default calendar" });
+                          });
+                        }
                       }
                     : undefined
                 }
@@ -1768,42 +1765,24 @@ function ConfirmEventView({
             />
             {calendars.length > 0 && (
               <ActionPanel.Submenu title="Switch Calendar" icon={Icon.Tray} shortcut={{ modifiers: ["cmd"], key: "l" }}>
-                <ActionPanel.Section title="For This Event">
-                  {calendars.map((cal) => (
-                    <Action
-                      key={cal.id}
-                      title={cal.source ? `${cal.title} (${cal.source})` : cal.title}
-                      icon={{
-                        source: cal.id === draft.calendarId ? Icon.CheckCircle : Icon.Dot,
-                        tintColor: cal.color,
-                      }}
-                      onAction={() => setDraft((prev) => ({ ...prev, calendarId: cal.id }))}
-                    />
-                  ))}
-                </ActionPanel.Section>
-                {selectedCalendar && (
-                  <ActionPanel.Section title="Default">
-                    <Action
-                      title={`Set "${selectedCalendar.title}" as Default`}
-                      icon={Icon.Star}
-                      onAction={async () => {
-                        try {
-                          await saveDefaultCalendarId(selectedCalendar.id, prefs.defaultCalendar);
-                          const label = selectedCalendar.source
-                            ? `${selectedCalendar.title} (${selectedCalendar.source})`
-                            : selectedCalendar.title;
-                          await showToast({
-                            style: Toast.Style.Success,
-                            title: "Default calendar updated",
-                            message: label,
-                          });
-                        } catch (err) {
-                          await showFailureToast(err, { title: "Failed to save default calendar" });
-                        }
-                      }}
-                    />
-                  </ActionPanel.Section>
-                )}
+                {calendars.map((cal) => (
+                  <Action
+                    key={cal.id}
+                    title={cal.source ? `${cal.title} (${cal.source})` : cal.title}
+                    icon={{
+                      source: cal.id === draft.calendarId ? Icon.CheckCircle : Icon.Dot,
+                      tintColor: cal.color,
+                    }}
+                    onAction={async () => {
+                      setDraft((prev) => ({ ...prev, calendarId: cal.id }));
+                      try {
+                        await saveDefaultCalendar(cal);
+                      } catch (err) {
+                        await showFailureToast(err, { title: "Failed to save default calendar" });
+                      }
+                    }}
+                  />
+                ))}
               </ActionPanel.Submenu>
             )}
             <ActionPanel.Submenu
@@ -1985,7 +1964,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
           return;
         }
 
-        const draft = await buildDraftFromParsed(parsed, cleaned, cals, prefs.defaultCalendar);
+        const draft = await buildDraftFromParsed(parsed, cleaned, cals);
         toast.style = Toast.Style.Success;
         toast.title = "Ready to confirm";
         toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";

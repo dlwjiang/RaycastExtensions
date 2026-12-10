@@ -2,7 +2,6 @@ import {
   Action,
   ActionPanel,
   Color,
-  getPreferenceValues,
   Icon,
   Keyboard,
   List,
@@ -14,7 +13,7 @@ import {
 import { showFailureToast, usePromise } from "@raycast/utils";
 import { useMemo } from "react";
 import { resolveCalendarSelection } from "../date-utils";
-import { getEffectiveDefaultCalendar, saveDefaultCalendarId } from "../default-calendar";
+import { getSavedDefaultCalendar, saveDefaultCalendar } from "../default-calendar";
 import { EventKitError, listCalendars } from "../eventkit";
 import { CalendarInfo } from "../types";
 
@@ -25,35 +24,21 @@ export interface DefaultCalendarPickerProps {
 
 export function DefaultCalendarPicker({ isRoot = false, onSelected }: DefaultCalendarPickerProps) {
   const { pop } = useNavigation();
-  const prefs = getPreferenceValues<Preferences>();
 
-  const { data, isLoading, error, revalidate } = usePromise(
-    async (prefsDefaultCalendar: string) => {
-      const [calendars, effectiveDefault] = await Promise.all([
-        listCalendars(),
-        getEffectiveDefaultCalendar(prefsDefaultCalendar),
-      ]);
-      return { calendars, effectiveDefault };
-    },
-    [prefs.defaultCalendar ?? ""],
-  );
+  const { data, isLoading, error, revalidate } = usePromise(async () => {
+    const [calendars, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
+    return { calendars, savedDefault };
+  }, []);
 
   const calendars = useMemo(() => data?.calendars ?? [], [data]);
-  const effectiveDefault = data?.effectiveDefault;
+  const savedDefault = data?.savedDefault;
 
   const activeDefaultId = useMemo(() => {
-    if (!effectiveDefault || calendars.length === 0) return undefined;
-    return resolveCalendarSelection(
-      calendars,
-      null,
-      effectiveDefault.prefsDefaultCalendar,
-      effectiveDefault.savedCalendarId,
-    ).calendarId;
-  }, [calendars, effectiveDefault]);
+    if (!savedDefault || calendars.length === 0) return undefined;
+    return resolveCalendarSelection(calendars, null, savedDefault.calendarLabel, savedDefault.calendarId).calendarId;
+  }, [calendars, savedDefault]);
 
-  const hasCustomOverride = Boolean(
-    effectiveDefault && (effectiveDefault.savedCalendarId || effectiveDefault.prefsDefaultCalendar),
-  );
+  const hasCustomOverride = Boolean(savedDefault && savedDefault.calendarId);
 
   const groupedCalendars = useMemo(() => {
     const groups = new Map<string, CalendarInfo[]>();
@@ -71,7 +56,7 @@ export function DefaultCalendarPicker({ isRoot = false, onSelected }: DefaultCal
 
   const handleSelectDefault = async (cal: CalendarInfo) => {
     try {
-      await saveDefaultCalendarId(cal.id, prefs.defaultCalendar);
+      await saveDefaultCalendar(cal);
       const label = cal.source ? `${cal.title} (${cal.source})` : cal.title;
       await showToast({
         style: Toast.Style.Success,
@@ -91,7 +76,7 @@ export function DefaultCalendarPicker({ isRoot = false, onSelected }: DefaultCal
 
   const handleResetToSystemDefault = async () => {
     try {
-      await saveDefaultCalendarId(null, prefs.defaultCalendar);
+      await saveDefaultCalendar(null);
       const sysDefault = calendars.find((c) => c.isDefault) ?? calendars[0] ?? null;
       await showToast({
         style: Toast.Style.Success,

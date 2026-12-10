@@ -1,6 +1,6 @@
 import { getPreferenceValues, LaunchProps, openExtensionPreferences, showHUD, showToast, Toast } from "@raycast/api";
 import { formatEventSummary, parseDateInput, resolveCalendarSelection } from "./date-utils";
-import { getEffectiveDefaultCalendar } from "./default-calendar";
+import { getSavedDefaultCalendar } from "./default-calendar";
 import { createCalendarEvent, listCalendars } from "./eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "./llm";
 
@@ -24,22 +24,19 @@ export default async function Command(props: LaunchProps<{ arguments: Arguments.
 
   let created;
   try {
-    const [calendars, effectiveDefault] = await Promise.all([
-      listCalendars(),
-      getEffectiveDefaultCalendar(prefs.defaultCalendar),
-    ]);
+    const [calendars, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
     const parsed = await parseNaturalLanguageEvent(input, prefs, calendars);
     const selection = resolveCalendarSelection(
       calendars,
       parsed.suggestedCalendar,
-      effectiveDefault.prefsDefaultCalendar,
-      effectiveDefault.savedCalendarId,
+      savedDefault.calendarLabel,
+      savedDefault.calendarId,
     );
 
     if (selection.ambiguousMatches && selection.ambiguousMatches.length > 0) {
       const names = selection.ambiguousMatches.map((c) => `${c.title} (${c.source})`).join(", ");
       throw new Error(
-        `Calendar "${selection.query}" is ambiguous (${names}). Set Default Calendar to "Title (Source)" in Preferences or use Create Calendar Event.`,
+        `Calendar "${selection.query}" is ambiguous (${names}). Run "Set Default Calendar" or use Create Calendar Event.`,
       );
     }
 

@@ -38,7 +38,7 @@ Same-day events render on a focused timeline with a live `NOW` marker, relative 
 | **Create Calendar Event** | Type natural language (or pass it inline as an argument) to preview on an adaptive calendar visual, nudge with arrow shortcuts or clickable **Quick Adjust** pills, and press `↵` to save. |
 | **Quick Create Calendar Event** | One-shot no-view command for instant creation straight from Raycast root search (pairs great with a short alias like `qe`). |
 | **Create Event from Selected Text** | Parses highlighted text from any app into the visual confirmation view. If nothing is selected, prefills clipboard text into the prompt box for review before sending. |
-| **Set Default Calendar** | Pick your default macOS or Google calendar from a live list of synced calendars (also accessible via `⌘ L` → **Set as Default** inside any preview). |
+| **Set Default Calendar** | Pick your default macOS or Google calendar from a live list of synced calendars. Switching calendars inside any preview (`⌘ L`, sidebar pill, or Edit Form) also persists automatically. |
 
 ---
 
@@ -76,7 +76,7 @@ Open **Raycast Settings → Extensions → BYOK Natural Language Calendar** and 
 | **OpenRouter** | `openai/gpt-6-luna` | Supports OpenAI, Gemini, Claude & custom slugs |
 | **Custom (Ollama, Groq, etc.)** | `llama3.2` | Local `http://localhost` or any `https://` OpenAI-compatible API |
 
-You can also choose any model preset from the dropdown, supply a **Custom Model Override**, and pick your default calendar via the **Set Default Calendar** command (or enter a **Default Calendar Name** directly in Preferences).
+You can also choose any model preset from the dropdown or supply a **Custom Model Override**. To change your default calendar, run **Set Default Calendar** or switch calendars inside any event preview (`⌘ L`, clicking the Calendar pill, or the Edit Form) — your choice persists automatically across all commands.
 
 ### 3. Grant Calendar access
 On first run, macOS will prompt to allow Raycast to access Calendars. If you grant permission later in **System Settings → Privacy & Security → Calendars**, press `⌘ ⇧ C` inside the extension to reload calendars immediately.
