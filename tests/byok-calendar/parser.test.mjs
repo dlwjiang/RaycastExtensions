@@ -10,6 +10,7 @@ import {
   validateCustomBaseUrl,
 } from "../../byok-calendar/dist-test/llm.js";
 import {
+  computeContextWindow,
   computeDaySlideFrame,
   computeDayTransitionFrame,
   computeMonthDayZoomFrame,
@@ -1346,4 +1347,92 @@ test("month <-> far morph and intra-view slides render smoothly without NaN", ()
   });
   assert.equal(dPageViz.kind, "same-day");
   assert.ok(!dPageViz.svg.includes("NaN"));
+});
+
+test("preferMonthView ratchet keeps near-term dates and conflicts in Month view while forceDayView enters Day timeline", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const todayStart = new Date(2026, 11, 11, 14, 0, 0);
+  const todayEnd = new Date(2026, 11, 11, 15, 0, 0);
+  const tomorrowStart = new Date(2026, 11, 12, 18, 0, 0);
+  const tomorrowEnd = new Date(2026, 11, 12, 19, 0, 0);
+  const inThreeDaysStart = new Date(2026, 11, 14, 10, 0, 0);
+  const inThreeDaysEnd = new Date(2026, 11, 14, 11, 0, 0);
+
+  const conflictEvents = [
+    {
+      id: "ev-tomorrow",
+      title: "Team Dinner",
+      startDate: new Date(2026, 11, 12, 18, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 12, 19, 30, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  // Today stays in Month view when ratcheted and shows "Today" instead of "1 week from today"
+  const todayMonth = renderEventVisualization({
+    title: "Standup",
+    startDate: todayStart,
+    endDate: todayEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    preferMonthView: true,
+  });
+  assert.equal(todayMonth.kind, "month");
+  assert.ok(todayMonth.svg.includes(">Today<"));
+  assert.ok(!todayMonth.svg.includes("week from today"));
+
+  // Tomorrow with a conflict stays in Month view when ratcheted, surfaces the overlap badge & "Tomorrow"
+  const tomorrowConflictMonth = renderEventVisualization({
+    title: "Coffee",
+    startDate: tomorrowStart,
+    endDate: tomorrowEnd,
+    isAllDay: false,
+    existingEvents: conflictEvents,
+    appearance: "light",
+    now,
+    preferMonthView: true,
+  });
+  assert.equal(tomorrowConflictMonth.kind, "month");
+  assert.ok(tomorrowConflictMonth.svg.includes(">Tomorrow<"));
+  assert.ok(tomorrowConflictMonth.svg.includes("60m Overlap"));
+  assert.ok(tomorrowConflictMonth.svg.includes("Overlaps Team Dinner"));
+
+  // 3 days out shows "In 3 days"
+  const threeDaysMonth = renderEventVisualization({
+    title: "Dentist",
+    startDate: inThreeDaysStart,
+    endDate: inThreeDaysEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    preferMonthView: true,
+  });
+  assert.equal(threeDaysMonth.kind, "month");
+  assert.ok(threeDaysMonth.svg.includes(">In 3 days<"));
+
+  // Pressing Enter (forceDayView: true) overrides preferMonthView and opens the Day timeline
+  const drilledDay = renderEventVisualization({
+    title: "Coffee",
+    startDate: tomorrowStart,
+    endDate: tomorrowEnd,
+    isAllDay: false,
+    existingEvents: conflictEvents,
+    appearance: "light",
+    now,
+    preferMonthView: true,
+    forceDayView: true,
+  });
+  assert.equal(drilledDay.kind, "conflict");
+
+  // computeContextWindow fetches the full month when preferMonthView is true, even for tomorrow
+  const weekWin = computeContextWindow(tomorrowStart, tomorrowEnd, false, now, false);
+  const monthWin = computeContextWindow(tomorrowStart, tomorrowEnd, false, now, true);
+  assert.ok(weekWin.windowStart.startsWith("2026-12-09"));
+  assert.ok(monthWin.windowStart.startsWith("2026-12-01"));
+  assert.ok(monthWin.windowEnd.startsWith("2027-01-01"));
 });

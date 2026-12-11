@@ -967,6 +967,21 @@ interface ConfirmEventViewProps {
   onPromptUpdated?: (promptText: string) => void;
 }
 
+function shouldStartInMonthView(draft: EventDraft, forceDayView: boolean): boolean {
+  if (forceDayView) return false;
+  const now = new Date();
+  const deltaDays = diffDaysLocal(now, draft.startDate);
+  const spanDays = Math.max(1, diffDaysLocal(draft.startDate, draft.endDate) + 1);
+  const dayKey = formatLocalDateOnly(draft.startDate);
+  const endDayKey = formatLocalDateOnly(draft.endDate);
+  const crossesMidnightTimed = !draft.isAllDay && dayKey !== endDayKey;
+  if (draft.sourceTimezone && !draft.isAllDay) return false;
+  if (crossesMidnightTimed && spanDays <= 2) return false;
+  if (spanDays > 1) return false;
+  if (draft.alternateDates.length > 0 && deltaDays >= 0 && deltaDays <= 21) return false;
+  return deltaDays < -2 || deltaDays > 6;
+}
+
 function ConfirmEventView({
   initialDraft,
   calendars: initialCalendars,
@@ -987,12 +1002,16 @@ function ConfirmEventView({
   const [calendars, setCalendars] = useState<CalendarInfo[]>(initialCalendars);
   const [calendarError, setCalendarError] = useState<string | null>(initialCalendarError);
   const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [lockedToMonthView, setLockedToMonthView] = useState<boolean>(() =>
+    shouldStartInMonthView(initialDraft, forceDayView),
+  );
 
   const timeAxisRef = useRef<TimeAxisWindow | null>(
     initialDraft.isAllDay ? null : computeStableTimeAxis(initialDraft.startDate, initialDraft.endDate, null, 8),
   );
   const prevVizViewRef = useRef<VizViewSnapshot | null>(null);
   const latestSnapshotRef = useRef<VizViewSnapshot | null>(null);
+  const inFlightTransitionRef = useRef<ActiveVizTransition | null>(null);
   const onReturnFromDayViewRef = useRef(onReturnFromDayView);
   onReturnFromDayViewRef.current = onReturnFromDayView;
   const didSaveRef = useRef<boolean>(false);
@@ -1058,15 +1077,17 @@ function ConfirmEventView({
   );
   const alertOptions = useMemo(() => buildAlertOptions(draft.alertValue), [draft.alertValue]);
 
+  const preferMonthView = !forceDayView && lockedToMonthView;
+
   const contextWindow = useMemo(
-    () => computeContextWindow(draft.startDate, draft.endDate, draft.isAllDay),
-    [draft.startDate, draft.endDate, draft.isAllDay],
+    () => computeContextWindow(draft.startDate, draft.endDate, draft.isAllDay, new Date(), preferMonthView),
+    [draft.startDate, draft.endDate, draft.isAllDay, preferMonthView],
   );
 
   const matchesInitialSchedule = Boolean(
     initialSchedule &&
-    initialSchedule.windowStart === contextWindow.windowStart &&
-    initialSchedule.windowEnd === contextWindow.windowEnd,
+    Date.parse(initialSchedule.windowStart) <= Date.parse(contextWindow.windowStart) &&
+    Date.parse(initialSchedule.windowEnd) >= Date.parse(contextWindow.windowEnd),
   );
   const canFetchSchedule = Boolean(!calendarError && calendars.length > 0);
   const {
@@ -1137,14 +1158,16 @@ function ConfirmEventView({
   const applyNewDraft = useCallback(
     (nextDraft: EventDraft) => {
       setDraft(nextDraft);
+      setLockedToMonthView(shouldStartInMonthView(nextDraft, forceDayView));
       timeAxisRef.current = nextDraft.isAllDay
         ? null
         : computeStableTimeAxis(nextDraft.startDate, nextDraft.endDate, null, 8);
       prevVizViewRef.current = null;
+      inFlightTransitionRef.current = null;
       setActiveVizTransition(null);
       onPromptUpdated?.(nextDraft.promptText);
     },
-    [onPromptUpdated],
+    [forceDayView, onPromptUpdated],
   );
 
   const handleReparse = useCallback(async () => {
@@ -1342,7 +1365,7 @@ function ConfirmEventView({
     let targetKind: AnimatableVizKind | null = null;
     if (forceDayView && !draft.isAllDay) {
       targetKind = hasTimedConflict ? "conflict" : "same-day";
-    } else if (hasTimedConflict && isNearTerm) {
+    } else if (!preferMonthView && hasTimedConflict && isNearTerm) {
       targetKind = "conflict";
     } else if (draft.sourceTimezone && !draft.isAllDay) {
       targetKind = null;
@@ -1354,11 +1377,11 @@ function ConfirmEventView({
       targetKind = null;
     } else if (hasAlternates && deltaDays >= 0 && deltaDays <= 21) {
       targetKind = null;
-    } else if (deltaDays === 0 && !draft.isAllDay) {
+    } else if (!preferMonthView && deltaDays === 0 && !draft.isAllDay) {
       targetKind = "same-day";
-    } else if (isNearTerm && !draft.isAllDay) {
+    } else if (!preferMonthView && isNearTerm && !draft.isAllDay) {
       targetKind = "week-timed";
-    } else if (isNearTerm && draft.isAllDay) {
+    } else if (!preferMonthView && isNearTerm && draft.isAllDay) {
       targetKind = "week-allday";
     } else if (deltaDays > 90 || draft.startDate.getFullYear() > now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0)) {
       targetKind = "far";
@@ -1385,127 +1408,122 @@ function ConfirmEventView({
 
     let effectiveTransition: ActiveVizTransition | null = null;
     const prev = prevVizViewRef.current;
+    const currentTransition = activeVizTransition ?? inFlightTransitionRef.current;
 
     if (
-      activeVizTransition &&
-      activeVizTransition.type === "day-split" &&
-      activeVizTransition.dayKey === dayKey &&
-      ((activeVizTransition.direction === "leave-conflict" && targetKind === "same-day") ||
-        (activeVizTransition.direction === "enter-conflict" && targetKind === "conflict"))
+      currentTransition &&
+      currentTransition.type === "day-split" &&
+      currentTransition.dayKey === dayKey &&
+      ((currentTransition.direction === "leave-conflict" && targetKind === "same-day") ||
+        (currentTransition.direction === "enter-conflict" && targetKind === "conflict"))
     ) {
       effectiveTransition = {
-        ...activeVizTransition,
+        ...currentTransition,
         toStart: draft.startDate,
         toEnd: draft.endDate,
-        splitEventKeys: targetKind === "conflict" ? splitEventKeys : activeVizTransition.splitEventKeys,
-        overlapLabel: targetKind === "conflict" ? overlapLabel : activeVizTransition.overlapLabel,
+        splitEventKeys: targetKind === "conflict" ? splitEventKeys : currentTransition.splitEventKeys,
+        overlapLabel: targetKind === "conflict" ? overlapLabel : currentTransition.overlapLabel,
       };
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "week-day-zoom" &&
-      ((activeVizTransition.direction === "week-to-day" &&
-        isTargetDayView &&
-        activeVizTransition.focusDayKey === dayKey) ||
-        (activeVizTransition.direction === "day-to-week" &&
+      currentTransition &&
+      currentTransition.type === "week-day-zoom" &&
+      ((currentTransition.direction === "week-to-day" && isTargetDayView && currentTransition.focusDayKey === dayKey) ||
+        (currentTransition.direction === "day-to-week" &&
           targetKind === "week-timed" &&
-          activeVizTransition.weekDayKey === dayKey))
+          currentTransition.weekDayKey === dayKey))
     ) {
       effectiveTransition = {
-        ...activeVizTransition,
+        ...currentTransition,
         toStart: draft.startDate,
         toEnd: draft.endDate,
         daySideConflict:
-          activeVizTransition.direction === "week-to-day"
-            ? targetKind === "conflict"
-            : activeVizTransition.daySideConflict,
+          currentTransition.direction === "week-to-day" ? targetKind === "conflict" : currentTransition.daySideConflict,
         splitEventKeys:
-          activeVizTransition.direction === "week-to-day" ? splitEventKeys : activeVizTransition.splitEventKeys,
-        overlapLabel: activeVizTransition.direction === "week-to-day" ? overlapLabel : activeVizTransition.overlapLabel,
+          currentTransition.direction === "week-to-day" ? splitEventKeys : currentTransition.splitEventKeys,
+        overlapLabel: currentTransition.direction === "week-to-day" ? overlapLabel : currentTransition.overlapLabel,
       };
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "week-month-morph" &&
-      ((activeVizTransition.direction === "week-to-month" &&
+      currentTransition &&
+      currentTransition.type === "week-month-morph" &&
+      ((currentTransition.direction === "week-to-month" &&
         targetKind === "month" &&
-        activeVizTransition.monthDayKey === dayKey) ||
-        (activeVizTransition.direction === "month-to-week" &&
+        currentTransition.monthDayKey === dayKey) ||
+        (currentTransition.direction === "month-to-week" &&
           isTargetWeekView &&
-          activeVizTransition.weekDayKey === dayKey &&
-          activeVizTransition.weekMode === (targetKind === "week-allday" ? "allday" : "timed")))
+          currentTransition.weekDayKey === dayKey &&
+          currentTransition.weekMode === (targetKind === "week-allday" ? "allday" : "timed")))
     ) {
       effectiveTransition = {
-        ...activeVizTransition,
+        ...currentTransition,
         toStart: draft.startDate,
         toEnd: draft.endDate,
         monthSideConflict:
-          activeVizTransition.direction === "week-to-month" ? hasTimedConflict : activeVizTransition.monthSideConflict,
-        overlapLabel:
-          activeVizTransition.direction === "week-to-month" ? overlapLabel : activeVizTransition.overlapLabel,
+          currentTransition.direction === "week-to-month" ? hasTimedConflict : currentTransition.monthSideConflict,
+        overlapLabel: currentTransition.direction === "week-to-month" ? overlapLabel : currentTransition.overlapLabel,
       };
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "month-day-zoom" &&
-      ((activeVizTransition.direction === "month-to-day" && isTargetDayView && activeVizTransition.dayKey === dayKey) ||
-        (activeVizTransition.direction === "day-to-month" &&
+      currentTransition &&
+      currentTransition.type === "month-day-zoom" &&
+      ((currentTransition.direction === "month-to-day" && isTargetDayView && currentTransition.dayKey === dayKey) ||
+        (currentTransition.direction === "day-to-month" &&
           isTargetMonthLike &&
-          activeVizTransition.monthDayKey === dayKey))
+          currentTransition.monthDayKey === dayKey))
     ) {
       effectiveTransition = {
-        ...activeVizTransition,
+        ...currentTransition,
         toStart: draft.startDate,
         toEnd: draft.endDate,
         daySideConflict:
-          activeVizTransition.direction === "month-to-day"
+          currentTransition.direction === "month-to-day"
             ? targetKind === "conflict"
-            : activeVizTransition.daySideConflict,
+            : currentTransition.daySideConflict,
         splitEventKeys:
-          activeVizTransition.direction === "month-to-day" ? splitEventKeys : activeVizTransition.splitEventKeys,
-        overlapLabel:
-          activeVizTransition.direction === "month-to-day" ? overlapLabel : activeVizTransition.overlapLabel,
+          currentTransition.direction === "month-to-day" ? splitEventKeys : currentTransition.splitEventKeys,
+        overlapLabel: currentTransition.direction === "month-to-day" ? overlapLabel : currentTransition.overlapLabel,
       };
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "month-far-morph" &&
-      ((activeVizTransition.direction === "month-to-far" &&
+      currentTransition &&
+      currentTransition.type === "month-far-morph" &&
+      ((currentTransition.direction === "month-to-far" &&
         targetKind === "far" &&
-        activeVizTransition.toDayKey === dayKey) ||
-        (activeVizTransition.direction === "far-to-month" &&
+        currentTransition.toDayKey === dayKey) ||
+        (currentTransition.direction === "far-to-month" &&
           targetKind === "month" &&
-          activeVizTransition.toDayKey === dayKey))
+          currentTransition.toDayKey === dayKey))
     ) {
-      effectiveTransition = activeVizTransition;
+      effectiveTransition = currentTransition;
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "day-slide" &&
+      currentTransition &&
+      currentTransition.type === "day-slide" &&
       isTargetDayView &&
-      activeVizTransition.dayKey === dayKey &&
-      activeVizTransition.hasConflict === (targetKind === "conflict") &&
-      activeVizTransition.toStart.getTime() === startMs &&
-      activeVizTransition.toEnd.getTime() === endMs
+      currentTransition.dayKey === dayKey &&
+      currentTransition.hasConflict === (targetKind === "conflict") &&
+      currentTransition.toStart.getTime() === startMs &&
+      currentTransition.toEnd.getTime() === endMs
     ) {
       effectiveTransition = {
-        ...activeVizTransition,
+        ...currentTransition,
         splitEventKeys,
         overlapLabel,
       };
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "week-slide" &&
+      currentTransition &&
+      currentTransition.type === "week-slide" &&
       isTargetWeekView &&
-      activeVizTransition.targetKind === targetKind &&
-      activeVizTransition.toDayKey === dayKey &&
-      activeVizTransition.toStart.getTime() === startMs &&
-      activeVizTransition.toEnd.getTime() === endMs
+      currentTransition.targetKind === targetKind &&
+      currentTransition.toDayKey === dayKey &&
+      currentTransition.toStart.getTime() === startMs &&
+      currentTransition.toEnd.getTime() === endMs
     ) {
-      effectiveTransition = activeVizTransition;
+      effectiveTransition = currentTransition;
     } else if (
-      activeVizTransition &&
-      activeVizTransition.type === "month-slide" &&
+      currentTransition &&
+      currentTransition.type === "month-slide" &&
       isTargetMonthLike &&
-      activeVizTransition.targetKind === targetKind &&
-      activeVizTransition.toDayKey === dayKey
+      currentTransition.targetKind === targetKind &&
+      currentTransition.toDayKey === dayKey
     ) {
-      effectiveTransition = activeVizTransition;
+      effectiveTransition = currentTransition;
     } else if (prev) {
       const wasDayView = prev.kind === "conflict" || prev.kind === "same-day";
       const wasWeekView = prev.kind === "week-timed" || prev.kind === "week-allday";
@@ -1855,14 +1873,24 @@ function ConfirmEventView({
     existingEvents,
     activeVizTransition,
     forceDayView,
+    preferMonthView,
     returnEpoch,
   ]);
 
   useEffect(() => {
     prevVizViewRef.current = vizTransitionPlan.snapshot;
     latestSnapshotRef.current = vizTransitionPlan.snapshot;
+    if (
+      !forceDayView &&
+      !lockedToMonthView &&
+      vizTransitionPlan.snapshot &&
+      (vizTransitionPlan.snapshot.kind === "month" || vizTransitionPlan.snapshot.kind === "far")
+    ) {
+      setLockedToMonthView(true);
+    }
     const tr = vizTransitionPlan.effectiveTransition;
     if (!tr) {
+      inFlightTransitionRef.current = null;
       if (activeVizTransition !== null) {
         setActiveVizTransition(null);
       }
@@ -1871,12 +1899,14 @@ function ConfirmEventView({
 
     const steps = getTransitionSteps(tr.type);
     if (tr.stepIndex >= steps.length - 1) {
+      inFlightTransitionRef.current = null;
       if (activeVizTransition !== null) {
         setActiveVizTransition(null);
       }
       return;
     }
 
+    inFlightTransitionRef.current = tr;
     const timer = setTimeout(() => {
       setActiveVizTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
     }, getTransitionFrameMs(tr.type));
@@ -1884,7 +1914,7 @@ function ConfirmEventView({
     return () => {
       clearTimeout(timer);
     };
-  }, [vizTransitionPlan, activeVizTransition]);
+  }, [vizTransitionPlan, activeVizTransition, forceDayView, lockedToMonthView]);
 
   const viz = useMemo(() => {
     const stableAxis = draft.isAllDay
@@ -1916,6 +1946,7 @@ function ConfirmEventView({
       monthDayZoom: vizTransitionPlan.monthDayZoomFrame,
       monthFarMorph: vizTransitionPlan.monthFarMorphFrame,
       forceDayView,
+      preferMonthView,
     });
   }, [
     draft.title,
@@ -1938,15 +1969,18 @@ function ConfirmEventView({
     vizTransitionPlan.monthDayZoomFrame,
     vizTransitionPlan.monthFarMorphFrame,
     forceDayView,
+    preferMonthView,
   ]);
 
   const handleChildDraftSync = useCallback((nextDraft: EventDraft) => {
     setDraft(nextDraft);
+    inFlightTransitionRef.current = null;
     setActiveVizTransition(null);
   }, []);
 
   const handleReturnFromDayView = useCallback((returnedDaySnapshot: VizViewSnapshot) => {
     prevVizViewRef.current = returnedDaySnapshot;
+    inFlightTransitionRef.current = null;
     setActiveVizTransition(null);
     setReturnEpoch((n) => n + 1);
   }, []);

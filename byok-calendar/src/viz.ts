@@ -139,6 +139,8 @@ export interface VizInput {
   monthDayZoom?: MonthDayZoomTransition | null;
   monthFarMorph?: MonthFarMorphTransition | null;
   forceDayView?: boolean;
+  /** Ratchet: once the user has zoomed out to Month/Far view, stay in Month/Far instead of dropping back to Week/Day. */
+  preferMonthView?: boolean;
 }
 
 export interface ConflictAnalysis {
@@ -456,11 +458,12 @@ export function computeContextWindow(
   endDate: Date,
   isAllDay: boolean,
   now = new Date(),
+  preferMonthView = false,
 ): { windowStart: string; windowEnd: string } {
   const deltaDays = diffCalendarDays(now, startDate);
   const spanDays = Math.max(1, diffCalendarDays(startDate, endDate) + 1);
 
-  if (deltaDays >= -2 && deltaDays <= 6 && spanDays <= 2) {
+  if (!preferMonthView && deltaDays >= -2 && deltaDays <= 6 && spanDays <= 2) {
     // Stable rolling window anchored to Today so nudging within the week reuses the same fetch
     const todayStart = startOfLocalDay(now);
     const weekStart = addDays(todayStart, -2);
@@ -1971,6 +1974,18 @@ function getMonthGridGeometry(year: number, month: number, variant: "month" | "f
   return { cells, rows, calX, calY, calW, headerOffset, cellW, cellH, cellCenter };
 }
 
+function formatMonthDistanceText(deltaDays: number): string {
+  if (deltaDays === 0) return "Today";
+  if (deltaDays === 1) return "Tomorrow";
+  if (deltaDays === -1) return "Yesterday";
+  if (deltaDays > 1 && deltaDays < 7) return `In ${deltaDays} days`;
+  if (deltaDays >= 7) {
+    const weeksAway = Math.max(1, Math.round(deltaDays / 7));
+    return `${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today`;
+  }
+  return `${Math.abs(deltaDays)} days ago`;
+}
+
 function renderMonthSvg(
   input: VizInput,
   p: Palette,
@@ -2058,11 +2073,7 @@ function renderMonthSvg(
   const rx = 362;
   const rw = W - rx - 4;
   const deltaDays = diffCalendarDays(now, input.startDate);
-  const weeksAway = Math.max(1, Math.round(Math.abs(deltaDays) / 7));
-  const distText =
-    deltaDays >= 0
-      ? `${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today`
-      : `${Math.abs(deltaDays)} days ago`;
+  const distText = formatMonthDistanceText(deltaDays);
   const timeText = input.isAllDay
     ? "All-day event"
     : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
@@ -2683,11 +2694,7 @@ function renderWeekMonthMorphSvg(
     const rw = W - rx - 4;
     const panelDx = 26 * (1 - panelT);
     const deltaDays = diffCalendarDays(now, monthDate);
-    const weeksAway = Math.max(1, Math.round(Math.abs(deltaDays) / 7));
-    const distText =
-      deltaDays >= 0
-        ? `${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today`
-        : `${Math.abs(deltaDays)} days ago`;
+    const distText = formatMonthDistanceText(deltaDays);
     const timeText = input.isAllDay
       ? "All-day event"
       : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
@@ -3197,7 +3204,7 @@ function renderMonthFarMorphSvg(
   const monthCardOp = clamp01(1 - farT * 2.2);
   const farCardOp = clamp01((farT - 0.35) / 0.55);
   const deltaDays = diffCalendarDays(now, input.startDate);
-  const weeksAway = Math.max(1, Math.round(Math.abs(deltaDays) / 7));
+  const distText = formatMonthDistanceText(deltaDays);
   const timeText = input.isAllDay
     ? "All-day event"
     : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
@@ -3211,7 +3218,7 @@ function renderMonthFarMorphSvg(
             <text x="${(rx + 14).toFixed(1)}" y="${(ry + 24).toFixed(1)}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
             <text x="${(rx + 14).toFixed(1)}" y="${(ry + 48).toFixed(1)}" fill="${p.text}" font-size="17.5" font-weight="700">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
             <text x="${(rx + 14).toFixed(1)}" y="${(ry + 66).toFixed(1)}" fill="${accent}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
-            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 124).toFixed(1)}" fill="${p.text2}" font-size="11.5">${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 124).toFixed(1)}" fill="${p.text2}" font-size="11.5">${escapeXml(distText)}</text>
             <text x="${(rx + 14).toFixed(1)}" y="${(ry + 188).toFixed(1)}" fill="${p.text2}" font-size="10.5">${escapeXml(dayEventCount > 0 ? `${dayEventCount} other events that day` : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`)}</text>
           </g>`
         : ""
@@ -3357,7 +3364,7 @@ export function renderEventVisualization(input: VizInput): VizResult {
     svg = input.monthDayZoom
       ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
       : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
-  } else if (!input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
+  } else if (!input.preferMonthView && !input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
     kind = "conflict";
     label = "Conflict Warning";
     svg = input.monthDayZoom
@@ -3385,7 +3392,7 @@ export function renderEventVisualization(input: VizInput): VizResult {
     kind = "ambiguous";
     label = "Date Disambiguation";
     svg = renderAmbiguousSvg(input, p, now);
-  } else if (deltaDays === 0 && !input.isAllDay) {
+  } else if (!input.preferMonthView && deltaDays === 0 && !input.isAllDay) {
     kind = "same-day";
     label = "Today Timeline";
     svg = input.monthDayZoom
@@ -3393,7 +3400,7 @@ export function renderEventVisualization(input: VizInput): VizResult {
       : input.weekDayZoom
         ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
         : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
-  } else if (isNearTerm && !input.isAllDay) {
+  } else if (!input.preferMonthView && isNearTerm && !input.isAllDay) {
     kind = "week-timed";
     label = "7-Day Week View";
     svg = input.weekMonthMorph
@@ -3401,7 +3408,7 @@ export function renderEventVisualization(input: VizInput): VizResult {
       : input.weekDayZoom
         ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
         : renderWeekTimedSvg(input, p, now);
-  } else if (isNearTerm && input.isAllDay) {
+  } else if (!input.preferMonthView && isNearTerm && input.isAllDay) {
     kind = "week-allday";
     label = "7-Day Strip";
     svg = input.weekMonthMorph
