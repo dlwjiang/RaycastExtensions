@@ -66,7 +66,7 @@ declare namespace Arguments {
 declare module "swift:*/EventKitBridge" {
   export function listCalendars(): Promise<any[]>;
   export function createEvent(payload: any): Promise<any>;
-  export function listEvents(payload: any): Promise<any[]>;
+  export function listEvents(payload: any): Promise<any>;
 
   export class SwiftError extends Error {
     stderr: string;

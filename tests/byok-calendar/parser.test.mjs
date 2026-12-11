@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseStrictDateInput, resolveCalendarSelection } from "../../byok-calendar/dist-test/date-utils.js";
+import {
+  formatLocalDateOnly,
+  parseStrictDateInput,
+  resolveCalendarSelection,
+  shiftEventRangeByDays,
+  snapEventRangeToDateKey,
+} from "../../byok-calendar/dist-test/date-utils.js";
 import {
   buildOpenAICompatibleBody,
   extractJSONObject,
@@ -10,9 +16,17 @@ import {
   validateCustomBaseUrl,
 } from "../../byok-calendar/dist-test/llm.js";
 import {
+  advanceTransitionTick,
+  applyReturnedDaySnapshot,
+  computeCanOpenDayView,
+  createTransitionControllerState,
+  planVizTransition,
+} from "../../byok-calendar/dist-test/transitions.js";
+import {
   computeContextWindow,
   computeDaySlideFrame,
   computeDayTransitionFrame,
+  computeFocusWindow,
   computeMonthDayZoomFrame,
   computeMonthFarMorphFrame,
   computeMonthSlideFrame,
@@ -22,6 +36,8 @@ import {
   computeWeekSlideFrame,
   detectConflicts,
   renderEventVisualization,
+  renderParsingVisualization,
+  renderSavedConfirmationVisualization,
 } from "../../byok-calendar/dist-test/viz.js";
 
 test("extractJSONObject handles plain JSON, markdown fences, and extra prose", () => {
@@ -216,8 +232,8 @@ test("normalizeParsedEvent preserves valid sourceTimezone and deduped alternateD
   const parsed = normalizeParsedEvent(
     {
       title: "Investor Call",
-      startDate: "2026-12-15T01:00:00+08:00",
-      endDate: "2026-12-15T01:30:00+08:00",
+      startDate: "2026-12-15T12:00:00+00:00",
+      endDate: "2026-12-15T12:30:00+00:00",
       isAllDay: false,
       sourceTimezone: "PST",
       sourceTimeSummary: "Mon, Dec 14 · 9:00 AM PST",
@@ -1571,4 +1587,1165 @@ test("day timeline renders multi-day/overnight timed events and prevents short-e
   const revNew = reverseB2b.svg.match(/<rect x="64\.0" y="135\.0" width="488\.0" height="([\d.]+)"/);
   assert.ok(revNew, "expected full-width Quick Sync rect at 6:30pm (y=135)");
   assert.ok(135 + Number(revNew[1]) < 148, "6:30p-7:00p bottom must stay strictly above 7:00p (y=148)");
+});
+
+test("exact-midnight timed blocker renders on Friday and creates no phantom event on Saturday", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const midnightBlocker = [
+    {
+      id: "fri-mid",
+      title: "Late Shift",
+      startDate: new Date(2026, 11, 11, 20, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 12, 0, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  // Friday 21:00-22:00 must detect conflict AND render Late Shift on Friday
+  const friViz = renderEventVisualization({
+    title: "Dinner",
+    startDate: new Date(2026, 11, 11, 21, 0, 0),
+    endDate: new Date(2026, 11, 11, 22, 0, 0),
+    isAllDay: false,
+    existingEvents: midnightBlocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(friViz.kind, "conflict");
+  assert.equal(friViz.conflicts.overlappingTimed.length, 1);
+  assert.ok(friViz.svg.includes("Late Shift"), "expected exact-midnight blocker card to be visible on Friday");
+
+  // Saturday timed preview must have 0 day events and no conflict
+  const satTimed = renderEventVisualization({
+    title: "Brunch",
+    startDate: new Date(2026, 11, 12, 10, 0, 0),
+    endDate: new Date(2026, 11, 12, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: midnightBlocker,
+    appearance: "dark",
+    now,
+    forceDayView: true,
+  });
+  assert.equal(satTimed.dayEventCount, 0);
+  assert.equal(satTimed.conflicts.overlappingTimed.length, 0);
+
+  // Saturday all-day draft must NOT count Friday's midnight-ending event
+  const satAllDay = renderEventVisualization({
+    title: "Rest Day",
+    startDate: new Date(2026, 11, 12, 0, 0, 0),
+    endDate: new Date(2026, 11, 12, 0, 0, 0),
+    isAllDay: true,
+    existingEvents: midnightBlocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(satAllDay.dayEventCount, 0);
+  assert.equal(satAllDay.conflicts.overlappingRangeCount, 0);
+});
+
+test("partial, loading, and error schedules never claim clearance; snap hint requires nextFreeStart", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const partialDay = renderEventVisualization({
+    title: "Review",
+    startDate: new Date(2026, 11, 11, 14, 0, 0),
+    endDate: new Date(2026, 11, 11, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    scheduleStatus: "partial",
+    appearance: "dark",
+    now,
+  });
+  assert.ok(!partialDay.svg.includes("Clear · No conflicts"));
+  assert.ok(partialDay.svg.includes("Schedule partially loaded"));
+
+  const partialMulti = renderEventVisualization({
+    title: "Retreat",
+    startDate: new Date(2026, 11, 21, 0, 0, 0),
+    endDate: new Date(2026, 11, 23, 0, 0, 0),
+    isAllDay: true,
+    existingEvents: [],
+    scheduleStatus: "partial",
+    appearance: "dark",
+    now,
+  });
+  assert.ok(!partialMulti.svg.includes("Clear stretch"));
+  assert.ok(partialMulti.svg.includes("Schedule partially loaded"));
+
+  // Month -> Day zoom during loading must never announce "Clear"
+  const zoomLate = computeMonthDayZoomFrame(
+    "month-to-day",
+    "month",
+    0.85,
+    "2026-12-24",
+    "2026-12-24",
+    new Date(2026, 11, 24, 14, 0, 0),
+    new Date(2026, 11, 24, 15, 0, 0),
+    new Date(2026, 11, 24, 14, 0, 0),
+    new Date(2026, 11, 24, 15, 0, 0),
+    false,
+    [],
+  );
+  const loadingZoom = renderEventVisualization({
+    title: "Check-in",
+    startDate: new Date(2026, 11, 24, 14, 0, 0),
+    endDate: new Date(2026, 11, 24, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    scheduleStatus: "loading",
+    appearance: "dark",
+    now,
+    forceDayView: true,
+    monthDayZoom: zoomLate,
+  });
+  assert.ok(!loadingZoom.svg.includes("Clear ·"));
+  assert.ok(loadingZoom.svg.includes("Checking schedule"));
+
+  // Conflict with NO nextFreeStart (blocked through midnight) must NOT advertise ⌘S Snap Free
+  const fullDayBlocker = [
+    {
+      id: "all-night",
+      title: "On-Call Block",
+      startDate: new Date(2026, 11, 24, 0, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 25, 0, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+  const monthBlocked = renderEventVisualization({
+    title: "Meeting",
+    startDate: new Date(2026, 11, 24, 14, 0, 0),
+    endDate: new Date(2026, 11, 24, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: fullDayBlocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(monthBlocked.conflicts.nextFreeStart, null);
+  assert.ok(!monthBlocked.svg.includes("⌘S Snap Free"));
+});
+
+test("timed multi-day and cross-month drafts surface conflicts instead of Clear stretch", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const blocker = [
+    {
+      id: "mid-conflict",
+      title: "Board Sync",
+      startDate: new Date(2026, 11, 22, 12, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 22, 14, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  const multiTimed = renderEventVisualization({
+    title: "Offsite",
+    startDate: new Date(2026, 11, 21, 10, 0, 0),
+    endDate: new Date(2026, 11, 23, 16, 0, 0),
+    isAllDay: false,
+    existingEvents: blocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(multiTimed.kind, "multi-day");
+  assert.equal(multiTimed.conflicts.overlappingTimed.length, 1);
+  assert.ok(multiTimed.conflicts.overlappingRangeCount >= 1);
+  assert.ok(!multiTimed.svg.includes("Clear stretch"));
+  assert.ok(multiTimed.svg.includes("Overlap"));
+
+  const crossBlocker = [
+    {
+      id: "cross-conflict",
+      title: "NYE Call",
+      startDate: new Date(2026, 11, 31, 12, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 31, 13, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+  const crossTimed = renderEventVisualization({
+    title: "Winter Sprint",
+    startDate: new Date(2026, 11, 30, 10, 0, 0),
+    endDate: new Date(2027, 0, 2, 16, 0, 0),
+    isAllDay: false,
+    existingEvents: crossBlocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(crossTimed.kind, "cross-month");
+  assert.equal(crossTimed.conflicts.overlappingTimed.length, 1);
+  assert.ok(!crossTimed.svg.includes("Clear stretch"));
+  assert.ok(crossTimed.svg.includes("Overlap"));
+});
+
+test("overnight conflict stays in overnight view, renders blocker, and keeps dynamic axis in bounds", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const nextDayBlocker = [
+    {
+      id: "next-am",
+      title: "Release Deploy",
+      startDate: new Date(2026, 11, 12, 1, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 12, 1, 30, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Ops",
+      calendarColor: "#EF4444",
+    },
+  ];
+
+  const overnightConflict = renderEventVisualization({
+    title: "Maintenance",
+    startDate: new Date(2026, 11, 11, 23, 30, 0),
+    endDate: new Date(2026, 11, 12, 1, 30, 0),
+    isAllDay: false,
+    existingEvents: nextDayBlocker,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(overnightConflict.kind, "overnight");
+  assert.equal(overnightConflict.conflicts.overlappingTimed.length, 1);
+  assert.ok(overnightConflict.svg.includes("Release Deploy"));
+  assert.ok(overnightConflict.svg.includes("Overlap"));
+
+  // Wide overnight span 08:00 -> next-day 18:00 must keep all rect x >= 0
+  const wideOvernight = renderEventVisualization({
+    title: "Hackathon",
+    startDate: new Date(2026, 11, 11, 8, 0, 0),
+    endDate: new Date(2026, 11, 12, 18, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+  assert.equal(wideOvernight.kind, "overnight");
+  const rectXs = [...wideOvernight.svg.matchAll(/<rect[^>]*\sx="(-?[\d.]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(rectXs.length > 0 && rectXs.every((x) => x >= 0), `found negative x in overnight SVG: ${rectXs}`);
+
+  // Very short 2-minute overnight 23:59-00:01 must NOT be inflated to 90px
+  const shortOvernight = renderEventVisualization({
+    title: "Midnight Toast",
+    startDate: new Date(2026, 11, 11, 23, 59, 0),
+    endDate: new Date(2026, 11, 12, 0, 1, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+  assert.equal(shortOvernight.kind, "overnight");
+  const barMatch = shortOvernight.svg.match(/<rect x="[\d.]+" y="124" width="([\d.]+)" height="50"/);
+  assert.ok(barMatch, "expected overnight event bar rect");
+  assert.ok(Number(barMatch[1]) < 30, `expected true narrow bar width, got ${barMatch[1]}`);
+});
+
+test("availability-aware conflict detection honors free timed events and busy all-day events", () => {
+  const start = new Date(2026, 11, 11, 14, 0, 0);
+  const end = new Date(2026, 11, 11, 15, 0, 0);
+
+  const freeTimed = [
+    {
+      id: "free-1",
+      title: "Optional FYI",
+      startDate: new Date(2026, 11, 11, 14, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 15, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "free",
+      calendarTitle: "Team",
+      calendarColor: "#60A5FA",
+    },
+  ];
+  const freeRes = detectConflicts(start, end, false, freeTimed);
+  assert.equal(freeRes.overlappingTimed.length, 0);
+
+  const busyAllDay = [
+    {
+      id: "ooo-1",
+      title: "Out of Office",
+      startDate: "2026-12-11",
+      endDate: "2026-12-11",
+      isAllDay: true,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#EF4444",
+    },
+  ];
+  const busyRes = detectConflicts(start, end, false, busyAllDay);
+  assert.equal(busyRes.overlappingTimed.length, 1);
+  assert.equal(busyRes.overlappingTimed[0].event.title, "Out of Office");
+
+  const advisoryAllDay = [
+    {
+      id: "hol-1",
+      title: "Company Holiday",
+      startDate: "2026-12-11",
+      endDate: "2026-12-11",
+      isAllDay: true,
+      availability: "notSupported",
+      calendarTitle: "Holidays",
+      calendarColor: "#10B981",
+    },
+  ];
+  const advRes = detectConflicts(start, end, false, advisoryAllDay);
+  assert.equal(advRes.overlappingTimed.length, 0);
+});
+
+test("nextFreeStart finds exact slot without 15m jumps, 24-iteration cap, or 23:00 cutoff", () => {
+  // Exact 10:35 slot after blockers ending 10:30 and 10:35
+  const exactRes = detectConflicts(new Date(2026, 11, 11, 10, 0, 0), new Date(2026, 11, 11, 10, 30, 0), false, [
+    {
+      id: "b1",
+      title: "Standup",
+      startDate: new Date(2026, 11, 11, 10, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 10, 30, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+    {
+      id: "b2",
+      title: "Quick Note",
+      startDate: new Date(2026, 11, 11, 10, 30, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 10, 35, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ]);
+  assert.ok(exactRes.nextFreeStart);
+  assert.equal(exactRes.nextFreeStart.getHours(), 10);
+  assert.equal(exactRes.nextFreeStart.getMinutes(), 35);
+
+  // 27 consecutive 15-minute blockers from 09:00 through 15:45 -> must find 15:45
+  const chain = Array.from({ length: 27 }, (_, i) => {
+    const s = new Date(2026, 11, 11, 9, 0, 0);
+    s.setMinutes(s.getMinutes() + i * 15);
+    const e = new Date(s.getTime() + 15 * 60_000);
+    return {
+      id: `c-${i}`,
+      title: `Slot ${i}`,
+      startDate: s.toISOString(),
+      endDate: e.toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    };
+  });
+  const chainRes = detectConflicts(new Date(2026, 11, 11, 9, 0, 0), new Date(2026, 11, 11, 9, 30, 0), false, chain);
+  assert.ok(chainRes.nextFreeStart, "must not hit 24-iteration cap");
+  assert.equal(chainRes.nextFreeStart.getHours(), 15);
+  assert.equal(chainRes.nextFreeStart.getMinutes(), 45);
+
+  // 5-minute draft fits inside a 5-minute gap (10:30-10:35)
+  const fiveMinRes = detectConflicts(new Date(2026, 11, 11, 10, 0, 0), new Date(2026, 11, 11, 10, 5, 0), false, [
+    {
+      id: "m1",
+      title: "Morning Block",
+      startDate: new Date(2026, 11, 11, 10, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 10, 30, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+    {
+      id: "m2",
+      title: "Next Block",
+      startDate: new Date(2026, 11, 11, 10, 35, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 11, 0, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ]);
+  assert.ok(fiveMinRes.nextFreeStart);
+  assert.equal(fiveMinRes.nextFreeStart.getHours(), 10);
+  assert.equal(fiveMinRes.nextFreeStart.getMinutes(), 30);
+
+  // Late-night slot at 23:15 must NOT be suppressed by a 23:00 cutoff
+  const lateRes = detectConflicts(new Date(2026, 11, 11, 22, 30, 0), new Date(2026, 11, 11, 23, 0, 0), false, [
+    {
+      id: "late-1",
+      title: "Late Call",
+      startDate: new Date(2026, 11, 11, 22, 30, 0).toISOString(),
+      endDate: new Date(2026, 11, 11, 23, 15, 0).toISOString(),
+      isAllDay: false,
+      availability: "busy",
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ]);
+  assert.ok(lateRes.nextFreeStart);
+  assert.equal(lateRes.nextFreeStart.getHours(), 23);
+  assert.equal(lateRes.nextFreeStart.getMinutes(), 15);
+});
+
+test("day layout prevents 15m back-to-back overlaps, packs simultaneous meetings, and avoids mid-split collision", () => {
+  const now = new Date(2026, 11, 11, 8, 0, 0);
+
+  // 1) Back-to-back 15m meetings (10:00-10:15 and 10:15-10:30)
+  const fifteenRes = renderEventVisualization({
+    title: "Standup A",
+    startDate: new Date(2026, 11, 11, 10, 0, 0),
+    endDate: new Date(2026, 11, 11, 10, 15, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "f2",
+        title: "Standup B",
+        startDate: new Date(2026, 11, 11, 10, 15, 0).toISOString(),
+        endDate: new Date(2026, 11, 11, 10, 30, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "light",
+    now,
+    timeAxis: { startHour: 8, endHour: 16 },
+    forceDayView: true,
+  });
+  const cardRects = [
+    ...fifteenRes.svg.matchAll(/<rect x="64\.0" y="([\d.]+)" width="488\.0" height="([\d.]+)" rx="[\d.]+" fill="(?!none)/g),
+  ].map((m) => ({ y: Number(m[1]), h: Number(m[2]) }));
+  assert.equal(cardRects.length, 2, "expected 2 full-width 15m cards");
+  cardRects.sort((a, b) => a.y - b.y);
+  assert.ok(
+    cardRects[0].y + cardRects[0].h <= cardRects[1].y + 0.05,
+    `15m back-to-back cards overlapped: ${JSON.stringify(cardRects)}`,
+  );
+
+  // 2) Spanning event + draft 10:00-11:00 + TWO simultaneous 12:00-13:00 meetings -> distinct x coordinates
+  const twoNoonRes = renderEventVisualization({
+    title: "Draft Sync",
+    startDate: new Date(2026, 11, 11, 10, 0, 0),
+    endDate: new Date(2026, 11, 11, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "span",
+        title: "All Day Timed Trip",
+        startDate: new Date(2026, 11, 10, 8, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 12, 18, 0, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Travel",
+        calendarColor: "#8B5CF6",
+      },
+      {
+        id: "n1",
+        title: "Lunch Alpha",
+        startDate: new Date(2026, 11, 11, 12, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 11, 13, 0, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+      {
+        id: "n2",
+        title: "Lunch Beta",
+        startDate: new Date(2026, 11, 11, 12, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 11, 13, 0, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "light",
+    now,
+    timeAxis: { startHour: 8, endHour: 16 },
+    forceDayView: true,
+  });
+  // Extract noon card rects (same y, height ~25px) and verify non-overlapping horizontal bounds
+  const noonRects = [
+    ...twoNoonRes.svg.matchAll(/<rect x="([\d.]+)" y="174\.0" width="([\d.]+)" height="([\d.]+)" rx="[\d.]+" fill="(?!none)/g),
+  ].map((m) => ({ x: Number(m[1]), w: Number(m[2]) }));
+  assert.equal(noonRects.length, 2, "expected 2 side-by-side noon cards");
+  noonRects.sort((a, b) => a.x - b.x);
+  assert.ok(
+    noonRects[0].x + noonRects[0].w <= noonRects[1].x + 0.1,
+    `simultaneous noon cards overlapped horizontally: ${JSON.stringify(noonRects)}`,
+  );
+
+  // 3) Day-split stationary arrival at splitT=0.15 must NOT overlap blocker and new card
+  const splitFrame = {
+    splitT: 0.15,
+    colorT: 0.2,
+    hatchOpacity: 0,
+    visualStartDate: new Date(2026, 11, 11, 10, 0, 0),
+    visualEndDate: new Date(2026, 11, 11, 11, 0, 0),
+    splitEventKeys: ["arrived-1"],
+    overlapLabel: "60m Overlap",
+  };
+  const splitViz = renderEventVisualization({
+    title: "New Event",
+    startDate: new Date(2026, 11, 11, 10, 0, 0),
+    endDate: new Date(2026, 11, 11, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "arrived-1",
+        title: "Blocker",
+        startDate: new Date(2026, 11, 11, 10, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 11, 11, 0, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "light",
+    now,
+    timeAxis: { startHour: 8, endHour: 16 },
+    dayTransition: splitFrame,
+    forceDayView: true,
+  });
+  const splitRects = [
+    ...splitViz.svg.matchAll(/<rect x="([\d.]+)" y="122\.0" width="([\d.]+)" height="[\d.]+" rx="8" fill="(?!none)/g),
+  ].map((m) => ({ x: Number(m[1]), w: Number(m[2]) }));
+  assert.ok(splitRects.length >= 2, `expected both blocker and new card rects, got ${splitRects.length}`);
+  splitRects.sort((a, b) => a.x - b.x);
+  assert.ok(
+    splitRects[0].x + splitRects[0].w <= splitRects[1].x + 0.1,
+    `mid-split cards overlapped: ${JSON.stringify(splitRects)}`,
+  );
+});
+
+test("week view clips late meetings, packs simultaneous ghosts, handles rolling slides, and counts all-day accurately", () => {
+  const now = new Date(2026, 11, 10, 11, 0, 0);
+
+  // Late 23:50-23:55 tomorrow must stay within H=326 plot
+  const lateWeek = renderEventVisualization({
+    title: "Late Ping",
+    startDate: new Date(2026, 11, 11, 23, 50, 0),
+    endDate: new Date(2026, 11, 11, 23, 55, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+  assert.equal(lateWeek.kind, "week-timed");
+  assert.ok(lateWeek.svg.includes('clipPath id="wk-plot-clip"'));
+  const targetRects = [
+    ...lateWeek.svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)" rx="6" fill="#/g),
+  ].map((m) => ({ y: Number(m[1]), h: Number(m[2]) }));
+  assert.ok(targetRects.length >= 1);
+  for (const r of targetRects) {
+    assert.ok(r.y + r.h <= 308.5, `late week card overflowed bottom of plot: ${JSON.stringify(r)}`);
+  }
+
+  // Two simultaneous ghosts on another day must get distinct x coordinates
+  const ghostWeek = renderEventVisualization({
+    title: "Coffee",
+    startDate: new Date(2026, 11, 11, 14, 0, 0),
+    endDate: new Date(2026, 11, 11, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [
+      {
+        id: "g1",
+        title: "Alpha",
+        startDate: new Date(2026, 11, 12, 14, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 12, 15, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+      {
+        id: "g2",
+        title: "Beta",
+        startDate: new Date(2026, 11, 12, 14, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 12, 15, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+  });
+  const ghostRects = [
+    ...ghostWeek.svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="5" fill="rgba/g),
+  ].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: Number(m[3]) }));
+  assert.equal(ghostRects.length, 2);
+  assert.notEqual(ghostRects[0].x, ghostRects[1].x, "simultaneous week ghosts must not share identical x");
+
+  // Rolling week slide -2d -> -1d must keep source card inside grid (x >= 0)
+  const slideFrame = computeWeekSlideFrame(
+    0.1,
+    "2026-12-08",
+    "2026-12-09",
+    new Date(2026, 11, 8, 14, 0, 0),
+    new Date(2026, 11, 8, 15, 0, 0),
+    new Date(2026, 11, 9, 14, 0, 0),
+    new Date(2026, 11, 9, 15, 0, 0),
+  );
+  const slideWeek = renderEventVisualization({
+    title: "Retro",
+    startDate: new Date(2026, 11, 9, 14, 0, 0),
+    endDate: new Date(2026, 11, 9, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    weekSlide: slideFrame,
+  });
+  const cardXs = [
+    ...slideWeek.svg.matchAll(/<rect x="(-?[\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="6" fill="#/g),
+  ].map((m) => Number(m[1]));
+  assert.ok(cardXs.length >= 1 && cardXs.every((x) => x >= 38), `week slide started outside grid: ${cardXs}`);
+
+  // Week All-Day with 7 events on target day must report 7 in footer (not capped at 4)
+  const sevenEvents = Array.from({ length: 7 }, (_, i) => ({
+    id: `ev-${i}`,
+    title: `Event ${i}`,
+    startDate: new Date(2026, 11, 13, 9 + i, 0, 0).toISOString(),
+    endDate: new Date(2026, 11, 13, 10 + i, 0, 0).toISOString(),
+    isAllDay: false,
+    calendarTitle: "Work",
+    calendarColor: "#3B82F6",
+  }));
+  const weekAllDay = renderEventVisualization({
+    title: "Offsite",
+    startDate: new Date(2026, 11, 13, 0, 0, 0),
+    endDate: new Date(2026, 11, 13, 0, 0, 0),
+    isAllDay: true,
+    existingEvents: sevenEvents,
+    appearance: "dark",
+    now,
+  });
+  assert.equal(weekAllDay.kind, "week-allday");
+  assert.ok(weekAllDay.svg.includes("7 other events"), "expected actual count of 7 in Week All-Day footer");
+});
+
+test("ambiguous keeps selected date visible and stable on conflict; far >12m shows target; ratchet holds on overnight", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+
+  // Dec 31 selected + Jan 7 alternate with Dec 11 today -> 31 must appear in grid; conflict must NOT hijack kind
+  const ambig = renderEventVisualization({
+    title: "Next Thu Dinner",
+    startDate: new Date(2026, 11, 31, 19, 0, 0),
+    endDate: new Date(2026, 11, 31, 20, 0, 0),
+    isAllDay: false,
+    alternateDates: ["2027-01-07"],
+    existingEvents: [
+      {
+        id: "c1",
+        title: "Party",
+        startDate: new Date(2026, 11, 31, 19, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 31, 20, 0, 0).toISOString(),
+        isAllDay: false,
+        availability: "busy",
+        calendarTitle: "Personal",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    appearance: "dark",
+    now,
+  });
+  assert.equal(ambig.kind, "ambiguous");
+  assert.ok(ambig.svg.includes(">31<"), "selected Dec 31 must be visible in Ambiguous 21-day grid");
+  assert.equal(
+    computeCanOpenDayView(
+      {
+        isAllDay: false,
+        startDate: new Date(2026, 11, 31, 19, 0, 0),
+        endDate: new Date(2026, 11, 31, 20, 0, 0),
+        sourceTimezone: null,
+        alternateDates: ["2027-01-07"],
+      },
+      false,
+      false,
+      now,
+    ),
+    true,
+  );
+
+  // Far event 13 months out still marks target on horizon strip
+  const far13 = renderEventVisualization({
+    title: "Renew Visa",
+    startDate: new Date(2028, 1, 15, 10, 0, 0),
+    endDate: new Date(2028, 1, 15, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+  assert.equal(far13.kind, "far");
+  assert.ok(far13.svg.includes("+14m") && far13.svg.includes("28</text>"), "13+ month far horizon must include target month endpoint");
+
+  // Month ratchet holds for 23:30+2h overnight draft and keeps Enter = Open Day View
+  const ratchetedOvernight = renderEventVisualization({
+    title: "Late Deploy",
+    startDate: new Date(2026, 11, 24, 23, 30, 0),
+    endDate: new Date(2026, 11, 25, 1, 30, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    preferMonthView: true,
+  });
+  assert.equal(ratchetedOvernight.kind, "month");
+  assert.equal(
+    computeCanOpenDayView(
+      {
+        isAllDay: false,
+        startDate: new Date(2026, 11, 24, 23, 30, 0),
+        endDate: new Date(2026, 11, 25, 1, 30, 0),
+        sourceTimezone: null,
+        alternateDates: [],
+      },
+      false,
+      true,
+      now,
+    ),
+    true,
+  );
+
+  // Month -> Far cross-month morph (Nov 30 today, Feb 28 -> Mar 1) keeps "28" on early frame
+  const nov30 = new Date(2026, 10, 30, 10, 0, 0);
+  const earlyCrossFar = computeMonthFarMorphFrame("month-to-far", 0.05, "2027-02-28", "2027-03-01");
+  const crossFarViz = renderEventVisualization({
+    title: "Launch",
+    startDate: new Date(2027, 2, 1, 10, 0, 0),
+    endDate: new Date(2027, 2, 1, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now: nov30,
+    monthFarMorph: earlyCrossFar,
+  });
+  assert.equal(crossFarViz.kind, "far");
+  assert.ok(crossFarViz.svg.includes(">28<"), "early cross-month Month->Far frame must show source day 28");
+});
+
+test("strict parsing, explicit no-reminder, XML control stripping, CJK clipping, and In progress badge", () => {
+  // Trailing garbage on all-day rejected
+  assert.equal(parseStrictDateInput("2026-12-11Tgarbage", true), null);
+
+  // Explicit "none" overrides default alert; omitted/null still uses default alert
+  const explicitNone = normalizeParsedEvent(
+    {
+      title: "Silent Reminder",
+      startDate: "2026-12-17T10:00:00",
+      endDate: "2026-12-17T11:00:00",
+      isAllDay: false,
+      alertMinutes: "none",
+    },
+    60,
+    15,
+  );
+  assert.equal(explicitNone.alertMinutes, null);
+
+  const defaultAlert = normalizeParsedEvent(
+    {
+      title: "Default Reminder",
+      startDate: "2026-12-17T10:00:00",
+      endDate: "2026-12-17T11:00:00",
+      isAllDay: false,
+      alertMinutes: null,
+    },
+    60,
+    15,
+  );
+  assert.equal(defaultAlert.alertMinutes, 15);
+
+  // XML control character U+000B stripped and CJK title clipped
+  const now = new Date(2026, 11, 11, 14, 25, 0);
+  const cjkAndCtrl = renderEventVisualization({
+    title: "上海产品设计评审会议与客户同步沟通议程安排确认清单\u000B测试标题超长截断检查",
+    startDate: new Date(2026, 11, 11, 14, 0, 0),
+    endDate: new Date(2026, 11, 11, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+  });
+  assert.ok(!cjkAndCtrl.svg.includes("\u000B"), "XML-forbidden U+000B control char must be stripped");
+  assert.ok(cjkAndCtrl.svg.includes('clipPath id="hdr-title-clip"'), "header title must be clipped before badge");
+  assert.ok(cjkAndCtrl.svg.includes("In progress"), "ongoing event >15m past start must show In progress badge");
+});
+
+test("DST-safe shifting, spring-forward rejection, copied-offset correction, and fall-back fold rendering", () => {
+  // Always verify shiftEventRangeByDays & snapEventRangeToDateKey preserve exact 60m duration across DST boundary
+  const beforeSpringStart = new Date(2027, 2, 13, 2, 30, 0);
+  const beforeSpringEnd = new Date(2027, 2, 13, 3, 30, 0);
+  const shifted = shiftEventRangeByDays(beforeSpringStart, beforeSpringEnd, 1, false);
+  assert.equal(shifted.endDate.getTime() - shifted.startDate.getTime(), 60 * 60_000);
+
+  const snapped = snapEventRangeToDateKey(beforeSpringStart, beforeSpringEnd, "2027-03-14", false);
+  assert.ok(snapped);
+  assert.equal(snapped.endDate.getTime() - snapped.startDate.getTime(), 60 * 60_000);
+
+  // Focus window covers entire multi-month range
+  const focus = computeFocusWindow(new Date(2027, 0, 1, 0, 0, 0), new Date(2027, 5, 30, 0, 0, 0), true);
+  assert.ok(Date.parse(focus.focusEndDate) > Date.parse("2027-06-30T23:59:59"));
+
+  // Check whether current process TZ observes US spring-forward / fall-back (e.g. TZ=America/New_York)
+  const janOffset = new Date(2027, 0, 15, 12, 0, 0).getTimezoneOffset();
+  const julOffset = new Date(2027, 6, 15, 12, 0, 0).getTimezoneOffset();
+  if (janOffset !== julOffset && janOffset === 300 && julOffset === 240) {
+    // Spring-forward gap 2027-03-14 02:30 does not exist in America/New_York
+    assert.equal(parseStrictDateInput("2027-03-14T02:30:00", false), null);
+
+    // Copied December -05:00 offset on July local event must reinterpret to 09:00 EDT (-04:00)
+    const decNow = new Date("2026-12-11T10:00:00-05:00");
+    const julyLocal = normalizeParsedEvent(
+      {
+        title: "Summer Standup",
+        startDate: "2027-07-15T09:00:00-05:00",
+        endDate: "2027-07-15T10:00:00-05:00",
+        isAllDay: false,
+      },
+      60,
+      null,
+      decNow,
+    );
+    assert.ok(
+      julyLocal.startDate.startsWith("2027-07-15T09:00:00-04:00"),
+      `expected 09:00-04:00 EDT, got ${julyLocal.startDate}`,
+    );
+
+    // Genuine foreign timezone conversion must NOT be reinterpreted
+    const julyForeign = normalizeParsedEvent(
+      {
+        title: "Bogota Call",
+        startDate: "2027-07-15T09:00:00-05:00",
+        endDate: "2027-07-15T10:00:00-05:00",
+        isAllDay: false,
+        sourceTimezone: "COT",
+        sourceTimeSummary: "Thu, Jul 15 · 9:00 AM COT",
+      },
+      60,
+      null,
+      decNow,
+    );
+    assert.ok(
+      julyForeign.startDate.startsWith("2027-07-15T10:00:00-04:00"),
+      `foreign timezone instant must stay 10:00 EDT, got ${julyForeign.startDate}`,
+    );
+
+    // Fall-back fold: 2026-11-01 01:40-04:00 -> 01:20-05:00 (40m) must render visibly on Day View
+    const foldStart = new Date("2026-11-01T01:40:00-04:00");
+    const foldEnd = new Date("2026-11-01T01:20:00-05:00");
+    const foldViz = renderEventVisualization({
+      title: "Fold Deploy",
+      startDate: foldStart,
+      endDate: foldEnd,
+      isAllDay: false,
+      existingEvents: [
+        {
+          id: "fold-ex",
+          title: "Fold Blocker",
+          startDate: "2026-11-01T01:30:00-04:00",
+          endDate: "2026-11-01T01:10:00-05:00",
+          isAllDay: false,
+          availability: "busy",
+          calendarTitle: "Ops",
+          calendarColor: "#3B82F6",
+        },
+      ],
+      appearance: "dark",
+      now: new Date("2026-11-01T00:15:00-04:00"),
+      forceDayView: true,
+    });
+    assert.equal(foldViz.kind, "conflict");
+    assert.ok(foldViz.svg.includes("Fold Blocker"), "fall-back fold existing event must render visibly");
+    assert.ok(foldViz.svg.includes("Fold Deploy"));
+  }
+});
+
+test("transition planner handles nudge -> refetch -> reverse -> Esc without stale ticks or entry-Esc jumps", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const mkDraft = (day) => ({
+    isAllDay: false,
+    startDate: new Date(2026, 11, day, 14, 0, 0),
+    endDate: new Date(2026, 11, day, 15, 0, 0),
+    sourceTimezone: null,
+    alternateDates: [],
+  });
+
+  // 1) Initial steady Month on Dec 20 (A)
+  let ctrl = createTransitionControllerState(null);
+  let res = planVizTransition(ctrl, {
+    draft: mkDraft(20),
+    existingEvents: [],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  ctrl = res.nextState;
+  assert.equal(res.plan.effectiveTransition, null);
+
+  // 2) Nudge A (20) -> B (21): starts month-slide id=1
+  res = planVizTransition(ctrl, {
+    draft: mkDraft(21),
+    existingEvents: [],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  ctrl = res.nextState;
+  assert.equal(res.plan.effectiveTransition?.type, "month-slide");
+  const trAB = res.plan.effectiveTransition;
+  assert.equal(trAB.fromDayKey, "2026-12-20");
+  assert.equal(trAB.toDayKey, "2026-12-21");
+
+  // 3) Advance one timer tick on A -> B
+  const tick1 = advanceTransitionTick(ctrl, trAB.id, 0);
+  assert.equal(tick1.changed, true);
+  ctrl = tick1.nextState;
+
+  // 4) Nudge B (21) -> C (22) BEFORE next tick: must supersede with a newer generation ID
+  res = planVizTransition(ctrl, {
+    draft: mkDraft(22),
+    existingEvents: [],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  ctrl = res.nextState;
+  assert.equal(res.plan.effectiveTransition?.type, "month-slide");
+  const trBC = res.plan.effectiveTransition;
+  assert.ok(trBC.id > trAB.id);
+  assert.equal(trBC.fromDayKey, "2026-12-21");
+  assert.equal(trBC.toDayKey, "2026-12-22");
+
+  // Stale tick from A -> B must be ignored!
+  const staleTick = advanceTransitionTick(ctrl, trAB.id, 1);
+  assert.equal(staleTick.changed, false);
+
+  // 5) Schedule data arrives BEFORE tick on B -> C: must NOT cancel B -> C to null
+  res = planVizTransition(ctrl, {
+    draft: mkDraft(22),
+    existingEvents: [
+      {
+        id: "late-ev",
+        title: "Fetched Meeting",
+        startDate: new Date(2026, 11, 22, 16, 0, 0).toISOString(),
+        endDate: new Date(2026, 11, 22, 17, 0, 0).toISOString(),
+        isAllDay: false,
+        calendarTitle: "Work",
+        calendarColor: "#3B82F6",
+      },
+    ],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  ctrl = res.nextState;
+  assert.equal(res.plan.effectiveTransition?.id, trBC.id);
+  assert.equal(res.plan.effectiveTransition?.toDayKey, "2026-12-22");
+
+  // 6) Nudge back C (22) -> B (21): must start fresh C -> B, NEVER resurrect A -> B!
+  res = planVizTransition(ctrl, {
+    draft: mkDraft(21),
+    existingEvents: [],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  ctrl = res.nextState;
+  assert.equal(res.plan.effectiveTransition?.type, "month-slide");
+  assert.ok(res.plan.effectiveTransition.id > trBC.id);
+  assert.equal(res.plan.effectiveTransition.fromDayKey, "2026-12-22");
+  assert.equal(res.plan.effectiveTransition.toDayKey, "2026-12-21");
+
+  // 7) Mid-entry Esc from Month -> Day must reverse from displayed zoomT instead of jumping to 1.0
+  let childCtrl = createTransitionControllerState({
+    type: "month-day-zoom",
+    direction: "month-to-day",
+    monthVariant: "month",
+    monthDayKey: "2026-12-21",
+    dayKey: "2026-12-21",
+    fromStart: mkDraft(21).startDate,
+    fromEnd: mkDraft(21).endDate,
+    toStart: mkDraft(21).startDate,
+    toEnd: mkDraft(21).endDate,
+    daySideConflict: false,
+    splitEventKeys: [],
+    startZoomT: 0,
+    stepIndex: 0,
+  });
+  // Render frame 0, tick twice -> still early in entry zoom (zoomT small)
+  let childRes = planVizTransition(childCtrl, {
+    draft: mkDraft(21),
+    existingEvents: [],
+    now,
+    forceDayView: true,
+    preferMonthView: false,
+  });
+  childCtrl = childRes.nextState;
+  // Tick 6 times into mid-entry zoom (~0.3-0.7 zoomT) so Esc reverses smoothly from currentZoomT without jumping to 1.0
+  for (let step = 0; step < 6; step++) {
+    childCtrl = advanceTransitionTick(childCtrl, childRes.plan.effectiveTransition.id, step).nextState;
+  }
+  childRes = planVizTransition(childCtrl, {
+    draft: mkDraft(21),
+    existingEvents: [],
+    now,
+    forceDayView: true,
+    preferMonthView: false,
+  });
+  const entryZoomT = childRes.plan.snapshot?.currentZoomT ?? 1;
+  assert.ok(entryZoomT > 0.05 && entryZoomT < 0.85, `expected mid-entry zoomT in (0.05, 0.85), got ${entryZoomT}`);
+
+  // Press Esc -> return snapshot to parent Month view
+  const parentReturned = applyReturnedDaySnapshot(ctrl, childRes.plan.snapshot);
+  const exitRes = planVizTransition(parentReturned, {
+    draft: mkDraft(21),
+    existingEvents: [],
+    now,
+    forceDayView: false,
+    preferMonthView: true,
+  });
+  assert.ok(exitRes.plan.monthDayZoomFrame, "expected smooth reverse day-to-month zoom");
+  assert.ok(
+    exitRes.plan.monthDayZoomFrame.zoomT <= entryZoomT + 0.01,
+    `Esc mid-entry must not jump forward to 1.0: entry=${entryZoomT}, exitStart=${exitRes.plan.monthDayZoomFrame.zoomT}`,
+  );
+  assert.equal(formatLocalDateOnly(mkDraft(21).startDate), "2026-12-21");
+});
+
+test("renderParsingVisualization renders calm abstract 560x326 loading visual and escapes XML safely", () => {
+  const now = new Date(2026, 11, 11, 11, 30, 0);
+  const f0 = renderParsingVisualization({
+    prompt: "Dinner with Sam tomorrow 7pm",
+    modelLabel: "openai · gpt-5-mini",
+    appearance: "dark",
+    elapsedMs: 0,
+    now,
+    mode: "parse",
+  });
+  const f1 = renderParsingVisualization({
+    prompt: "Dinner with Sam tomorrow 7pm",
+    modelLabel: "openai · gpt-5-mini",
+    appearance: "dark",
+    elapsedMs: 900,
+    now,
+    mode: "parse",
+  });
+  const f2 = renderParsingVisualization({
+    prompt: "Dinner with Sam tomorrow 7pm",
+    modelLabel: "openai · gpt-5-mini",
+    appearance: "light",
+    elapsedMs: 1800,
+    now,
+    mode: "reparse",
+  });
+
+  for (const frame of [f0, f1, f2]) {
+    assert.ok(frame.svg.includes('viewBox="0 0 560 326"'));
+    assert.ok(frame.dataUri.startsWith("data:image/svg+xml;base64,"));
+    assert.ok(!frame.svg.includes("NaN") && !frame.svg.includes("Infinity"));
+    assert.ok(frame.svg.includes('id="parse-aura"'));
+    // Abstract visual: no calendar day headers or hour grid clutter
+    assert.ok(!frame.svg.includes(">MON<") && !frame.svg.includes(">SUN<"));
+  }
+
+  assert.equal(f0.stageLabel, "Parsing…");
+  assert.equal(f1.stageLabel, "Parsing…");
+  assert.equal(f2.stageLabel, "Reparsing…");
+  assert.notEqual(f0.svg, f1.svg, "abstract bands must gently drift across frames");
+
+  const selFrame = renderParsingVisualization({
+    prompt: "",
+    modelLabel: "anthropic · claude",
+    appearance: "dark",
+    elapsedMs: 200,
+    now,
+    mode: "selection",
+  });
+  assert.equal(selFrame.stageLabel, "Reading selection…");
+
+  const hostile = renderParsingVisualization({
+    prompt: 'Sync <script>&"team"\u000B上海评审会议',
+    modelLabel: "custom · <model>",
+    appearance: "light",
+    elapsedMs: -50,
+    now,
+  });
+  assert.ok(!hostile.svg.includes("<script>"));
+  assert.ok(!hostile.svg.includes("\u000B"));
+  assert.ok(hostile.svg.includes("&lt;script&gt;"));
+});
+
+test("renderSavedConfirmationVisualization renders animated 560x326 confirmation card safely", () => {
+  const now = new Date(2026, 11, 11, 12, 0, 0);
+  const start = new Date(2026, 11, 12, 19, 0, 0);
+  const end = new Date(2026, 11, 12, 20, 0, 0);
+
+  const fStart = renderSavedConfirmationVisualization({
+    title: "Dinner with Sam",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    calendarTitle: "Personal",
+    calendarSource: "iCloud",
+    calendarColor: "#3B82F6",
+    location: "Nopa, San Francisco",
+    alertLabel: "30 minutes before",
+    appearance: "dark",
+    now,
+    progress: 0.1,
+  });
+
+  const fFinal = renderSavedConfirmationVisualization({
+    title: "Dinner with Sam",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    calendarTitle: "Personal",
+    calendarSource: "iCloud",
+    calendarColor: "#3B82F6",
+    location: "Nopa, San Francisco",
+    alertLabel: "30 minutes before",
+    appearance: "dark",
+    now,
+    progress: 1,
+  });
+
+  for (const frame of [fStart, fFinal]) {
+    assert.ok(frame.svg.includes('viewBox="0 0 560 326"'));
+    assert.ok(frame.dataUri.startsWith("data:image/svg+xml;base64,"));
+    assert.ok(!frame.svg.includes("NaN") && !frame.svg.includes("Infinity"));
+    assert.ok(frame.svg.includes("Dinner with Sam"));
+    assert.ok(frame.svg.includes("Added to Personal · iCloud"));
+    assert.ok(frame.svg.includes("DEC"));
+    assert.ok(frame.svg.includes(">12<"));
+    assert.ok(frame.svg.includes("Nopa, San Francisco"));
+  }
+  assert.notEqual(fStart.svg, fFinal.svg, "entry check emblem should animate across progress 0 -> 1");
+  assert.ok(fFinal.svg.includes('stroke-dashoffset="0.0"'));
+
+  // Multi-day cross-month all-day event + light mode + hostile XML & invalid color
+  const crossMonth = renderSavedConfirmationVisualization({
+    title: 'Trip <script>&"Tokyo"\u000B东京之旅',
+    startDate: new Date(2026, 11, 30, 0, 0, 0),
+    endDate: new Date(2027, 0, 3, 0, 0, 0),
+    isAllDay: true,
+    calendarTitle: "Travel",
+    calendarColor: 'red" onclick="evil()',
+    appearance: "light",
+    now,
+    progress: 1,
+  });
+  assert.ok(!crossMonth.svg.includes("<script>"));
+  assert.ok(!crossMonth.svg.includes("\u000B"));
+  assert.ok(!crossMonth.svg.includes("onclick="));
+  assert.ok(crossMonth.svg.includes("&lt;script&gt;"));
+  assert.ok(crossMonth.svg.includes("→ JAN 3"));
+  assert.ok(crossMonth.svg.includes("5 days"));
 });

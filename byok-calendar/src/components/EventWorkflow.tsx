@@ -2,6 +2,7 @@ import {
   Action,
   ActionPanel,
   Clipboard,
+  closeMainWindow,
   Color,
   Detail,
   environment,
@@ -9,61 +10,57 @@ import {
   getPreferenceValues,
   getSelectedText,
   Icon,
+  Keyboard,
+  open,
   openExtensionPreferences,
   popToRoot,
-  showHUD,
   showToast,
   Toast,
   useNavigation,
 } from "@raycast/api";
 import { showFailureToast, usePromise } from "@raycast/utils";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   formatEventSummary,
   formatLocalDateOnly,
   formatLocalISO,
   parseDateInput,
   resolveCalendarSelection,
+  shiftEventRangeByDays,
+  snapEventRangeToDateKey,
 } from "../date-utils";
 import { getSavedDefaultCalendar, saveDefaultCalendar } from "../default-calendar";
 import { createCalendarEvent, EventKitError, listCalendarEvents, listCalendars } from "../eventkit";
 import { getEffectiveModel, parseNaturalLanguageEvent } from "../llm";
-import { CalendarInfo, ExistingCalendarEvent, ParsedEvent } from "../types";
+import {
+  advanceTransitionTick,
+  applyReturnedDaySnapshot,
+  clearActiveTransitionOnly,
+  computeCanOpenDayView,
+  createTransitionControllerState,
+  diffDaysLocal,
+  getTransitionFrameMs,
+  planVizTransition,
+  resetTransitionController,
+  shouldStartInMonthView,
+  TransitionControllerState,
+  VizViewSnapshot,
+} from "../transitions";
+import { CalendarInfo, CreatedEventResult, ExistingCalendarEvent, ParsedEvent, ScheduleFetchResult } from "../types";
 import { DefaultCalendarPicker } from "./DefaultCalendarPicker";
 import {
   computeContextWindow,
-  computeDaySlideFrame,
-  computeDayTransitionFrame,
-  computeMonthDayZoomFrame,
-  computeMonthFarMorphFrame,
-  computeMonthSlideFrame,
+  computeFocusWindow,
   computeStableTimeAxis,
-  computeWeekDayZoomFrame,
-  computeWeekMonthMorphFrame,
-  computeWeekSlideFrame,
-  DayLayoutTransition,
   detectConflicts,
+  getDraftOccupiedEndDay,
   getExistingEventKey,
-  MonthDayZoomTransition,
-  MonthFarMorphTransition,
-  MonthSlideTransition,
   renderEventVisualization,
+  renderParsingVisualization,
+  renderSavedConfirmationVisualization,
   ScheduleStatus,
   TimeAxisWindow,
-  WeekDayZoomTransition,
-  WeekMonthMorphTransition,
-  WeekSlideTransition,
 } from "../viz";
-
-function buildProgressSteps(count: number): number[] {
-  return Array.from({ length: count }, (_, i) => Number(((i + 1) / count).toFixed(4)));
-}
-
-const FAST_SLIDE_STEPS = buildProgressSteps(8);
-const LAYOUT_MORPH_STEPS = buildProgressSteps(14);
-const CAMERA_MORPH_STEPS = buildProgressSteps(18);
-const FAST_SLIDE_FRAME_MS = 20;
-const MORPH_FRAME_MS = 24;
 
 interface EventDraft {
   promptText: string;
@@ -81,135 +78,24 @@ interface EventDraft {
   alternateDates: string[];
 }
 
-type AnimatableVizKind = "conflict" | "same-day" | "week-timed" | "week-allday" | "month" | "far";
-
-type ActiveVizTransition =
-  | {
-      type: "day-split";
-      direction: "enter-conflict" | "leave-conflict";
-      dayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      splitEventKeys: string[];
-      overlapLabel?: string;
-      stepIndex: number;
-    }
-  | {
-      type: "week-day-zoom";
-      direction: "week-to-day" | "day-to-week";
-      focusDayKey: string;
-      weekDayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      daySideConflict: boolean;
-      splitEventKeys: string[];
-      overlapLabel?: string;
-      stepIndex: number;
-    }
-  | {
-      type: "week-month-morph";
-      direction: "week-to-month" | "month-to-week";
-      weekMode: "timed" | "allday";
-      weekDayKey: string;
-      monthDayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      monthSideConflict: boolean;
-      overlapLabel?: string;
-      stepIndex: number;
-    }
-  | {
-      type: "month-day-zoom";
-      direction: "month-to-day" | "day-to-month";
-      monthVariant: "month" | "far";
-      monthDayKey: string;
-      dayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      daySideConflict: boolean;
-      splitEventKeys: string[];
-      overlapLabel?: string;
-      stepIndex: number;
-    }
-  | {
-      type: "month-far-morph";
-      direction: "month-to-far" | "far-to-month";
-      fromDayKey: string;
-      toDayKey: string;
-      stepIndex: number;
-    }
-  | {
-      type: "day-slide";
-      dayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      hasConflict: boolean;
-      splitEventKeys: string[];
-      overlapLabel?: string;
-      pageDir: -1 | 0 | 1;
-      stepIndex: number;
-    }
-  | {
-      type: "week-slide";
-      targetKind: "week-timed" | "week-allday";
-      fromDayKey: string;
-      toDayKey: string;
-      fromStart: Date;
-      fromEnd: Date;
-      toStart: Date;
-      toEnd: Date;
-      stepIndex: number;
-    }
-  | {
-      type: "month-slide";
-      targetKind: "month" | "far";
-      fromDayKey: string;
-      toDayKey: string;
-      stepIndex: number;
-    };
-
-function getTransitionSteps(type: ActiveVizTransition["type"]): number[] {
-  if (type === "week-day-zoom" || type === "week-month-morph" || type === "month-day-zoom") {
-    return CAMERA_MORPH_STEPS;
-  }
-  if (type === "day-split" || type === "month-far-morph") {
-    return LAYOUT_MORPH_STEPS;
-  }
-  return FAST_SLIDE_STEPS;
+interface WorkflowSaveLock {
+  inFlight: boolean;
+  committed: boolean;
 }
 
-function getTransitionFrameMs(type: ActiveVizTransition["type"]): number {
-  if (type === "day-slide" || type === "week-slide" || type === "month-slide") {
-    return FAST_SLIDE_FRAME_MS;
-  }
-  return MORPH_FRAME_MS;
+interface SavedConfirmationState {
+  created: CreatedEventResult;
+  draft: EventDraft;
+  calendarColor?: string;
 }
 
-interface VizViewSnapshot {
-  dayKey: string;
-  kind: AnimatableVizKind;
-  startMs: number;
-  endMs: number;
-  visualStart: Date;
-  visualEnd: Date;
-  splitEventKeys: string[];
-  overlapLabel?: string;
-}
-
-function diffDaysLocal(a: Date, b: Date): number {
-  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
-  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
-  return Math.round((utcB - utcA) / 86_400_000);
+interface ScheduleSnapshot {
+  result: ScheduleFetchResult;
+  requestWindowStartMs: number;
+  requestWindowEndMs: number;
+  focusStartMs: number;
+  focusEndMs: number;
+  fetchedAt: number;
 }
 
 const STANDARD_ALERTS: Array<{ value: string; title: string }> = [
@@ -280,23 +166,47 @@ function isSafeHttpUrl(raw: string): boolean {
   }
 }
 
-function shiftDatePreservingTime(date: Date, deltaDays: number): Date {
-  return new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate() + deltaDays,
-    date.getHours(),
-    date.getMinutes(),
-    date.getSeconds(),
-    0,
+function formatParseReadyToastMessage(draft: EventDraft, forceDayView = false): string {
+  const now = new Date();
+  const opensDay = computeCanOpenDayView(draft, forceDayView, shouldStartInMonthView(draft, forceDayView, now), now);
+  return opensDay ? "↵ Day View · ⌥Arrows Adjust · ⌘E Edit" : "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
+}
+
+function snapshotCoversFocus(snapshot: ScheduleSnapshot, focusStartMs: number, focusEndMs: number): boolean {
+  if (snapshot.focusStartMs <= focusStartMs && snapshot.focusEndMs >= focusEndMs) {
+    return true;
+  }
+  if (!snapshot.result.truncated && !snapshot.result.windowClamped) {
+    const winStartMs = Date.parse(snapshot.result.windowStart);
+    const effEndMs = Date.parse(snapshot.result.effectiveWindowEnd);
+    if (Number.isFinite(winStartMs) && Number.isFinite(effEndMs)) {
+      return winStartMs <= focusStartMs && effEndMs >= focusEndMs;
+    }
+  }
+  return false;
+}
+
+function snapshotCoversDisplayWindow(
+  snapshot: ScheduleSnapshot,
+  windowStartMs: number,
+  windowEndMs: number,
+  focusStartMs: number,
+  focusEndMs: number,
+): boolean {
+  return (
+    snapshot.requestWindowStartMs <= windowStartMs &&
+    snapshot.requestWindowEndMs >= windowEndMs &&
+    snapshotCoversFocus(snapshot, focusStartMs, focusEndMs)
   );
 }
 
 function toggleAllDayDraft(draft: EventDraft, nextAllDay: boolean, defaultDurationMinutes?: string): EventDraft {
   if (nextAllDay === draft.isAllDay) return draft;
   if (nextAllDay) {
+    // Half-open [start, end): a timed event ending at exact 00:00:00.000 does NOT occupy the next day (P2 #19).
+    const occEndDay = getDraftOccupiedEndDay(draft.startDate, draft.endDate, false);
     const sDay = parseDateInput(formatLocalDateOnly(draft.startDate), true);
-    const eDay = parseDateInput(formatLocalDateOnly(draft.endDate), true);
+    const eDay = parseDateInput(formatLocalDateOnly(occEndDay), true);
     return {
       ...draft,
       isAllDay: true,
@@ -307,6 +217,7 @@ function toggleAllDayDraft(draft: EventDraft, nextAllDay: boolean, defaultDurati
     };
   }
   const defaultDur = Math.max(15, Number.parseInt(defaultDurationMinutes || "60", 10) || 60);
+  const spanDays = Math.max(1, diffDaysLocal(draft.startDate, draft.endDate) + 1);
   const timedStart = new Date(
     draft.startDate.getFullYear(),
     draft.startDate.getMonth(),
@@ -316,11 +227,32 @@ function toggleAllDayDraft(draft: EventDraft, nextAllDay: boolean, defaultDurati
     0,
     0,
   );
+  // Preserve multi-day spans when converting All-Day -> Timed (P2 #19).
+  let timedEnd: Date;
+  if (spanDays > 1) {
+    const endCandidate = new Date(
+      draft.endDate.getFullYear(),
+      draft.endDate.getMonth(),
+      draft.endDate.getDate(),
+      17,
+      0,
+      0,
+      0,
+    );
+    timedEnd =
+      endCandidate.getTime() > timedStart.getTime()
+        ? endCandidate
+        : new Date(timedStart.getTime() + defaultDur * 60_000);
+  } else {
+    timedEnd = new Date(timedStart.getTime() + defaultDur * 60_000);
+  }
   return {
     ...draft,
     isAllDay: false,
     startDate: timedStart,
-    endDate: new Date(timedStart.getTime() + defaultDur * 60_000),
+    endDate: timedEnd,
+    sourceTimezone: null,
+    sourceTimeSummary: null,
   };
 }
 
@@ -370,25 +302,35 @@ async function buildDraftFromParsed(
 async function saveEventDraft(
   draft: EventDraft,
   calendars: CalendarInfo[],
+  calendarsLoaded: boolean,
   calendarError: string | null,
+  saveLock: WorkflowSaveLock,
   onCalendarNotFound: () => void,
-): Promise<boolean> {
+): Promise<CreatedEventResult | null> {
   const trimmedTitle = draft.title.trim();
   if (!trimmedTitle) {
     await showToast({
       style: Toast.Style.Failure,
       title: "Title is required",
     });
-    return false;
+    return null;
   }
 
   if (calendars.length === 0) {
-    await showToast({
-      style: Toast.Style.Failure,
-      title: "Calendar access unavailable",
-      message: calendarError ?? "Press ⌘⇧C to retry loading calendars.",
-    });
-    return false;
+    if (calendarsLoaded && !calendarError) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "No writable calendar available",
+        message: "Enable a writable calendar in macOS Calendar, then press ⌘⇧C to refresh.",
+      });
+    } else {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Calendar access unavailable",
+        message: calendarError ?? "Press ⌘⇧C to retry loading calendars.",
+      });
+    }
+    return null;
   }
 
   if (!draft.calendarId) {
@@ -397,7 +339,7 @@ async function saveEventDraft(
       title: "Select a calendar first",
       message: "Press ⌘L to pick a calendar or ⌘E to edit details.",
     });
-    return false;
+    return null;
   }
 
   const safeStart = draft.startDate ?? new Date();
@@ -407,14 +349,14 @@ async function saveEventDraft(
       style: Toast.Style.Failure,
       title: "End time must be after start time",
     });
-    return false;
+    return null;
   }
   if (draft.isAllDay && formatLocalDateOnly(safeEnd) < formatLocalDateOnly(safeStart)) {
     await showToast({
       style: Toast.Style.Failure,
       title: "End date cannot be before start date",
     });
-    return false;
+    return null;
   }
 
   const toast = await showToast({
@@ -422,7 +364,7 @@ async function saveEventDraft(
     title: "Saving event…",
   });
 
-  let created;
+  let created: CreatedEventResult;
   try {
     const alertMinutes =
       draft.alertValue !== "none" && Number.isFinite(Number(draft.alertValue)) ? [Number(draft.alertValue)] : [];
@@ -438,6 +380,8 @@ async function saveEventDraft(
       url: draft.url.trim() || undefined,
       alertMinutes,
     });
+    // Mark workflow-wide commit immediately after the native write succeeds (P1 #7).
+    saveLock.committed = true;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     toast.style = Toast.Style.Failure;
@@ -446,7 +390,7 @@ async function saveEventDraft(
     if (err instanceof EventKitError && err.code === "CALENDAR_NOT_FOUND") {
       onCalendarNotFound();
     }
-    return false;
+    return null;
   }
 
   try {
@@ -455,18 +399,277 @@ async function saveEventDraft(
       parseDateInput(created.endDate, created.isAllDay),
       created.isAllDay,
     );
-    await toast.hide();
-    await showHUD(`✓ ${created.title} · ${summary} (${created.calendarTitle})`);
-    await popToRoot();
+    toast.style = Toast.Style.Success;
+    toast.title = `Added to ${created.calendarTitle}`;
+    toast.message = `${created.title} · ${summary}`;
   } catch {
-    // Ignore post-save UI cleanup failures
+    // Ignore post-save toast formatting failures
   }
-  return true;
+  return created;
+}
+
+// =========================================================================
+// POST-SAVE CONFIRMATION VIEW
+// =========================================================================
+const SAVED_ANIM_STEPS = 8;
+const SAVED_ANIM_FRAME_MS = 60;
+
+interface SavedEventConfirmationViewProps {
+  confirmation: SavedConfirmationState;
+  isRoot: boolean;
+  onAddAnother: () => void;
+}
+
+function SavedEventConfirmationView({ confirmation, isRoot, onAddAnother }: SavedEventConfirmationViewProps) {
+  const [animStep, setAnimStep] = useState<number>(0);
+
+  useEffect(() => {
+    setAnimStep(0);
+    let step = 0;
+    const id = setInterval(() => {
+      step += 1;
+      setAnimStep(step);
+      if (step >= SAVED_ANIM_STEPS) {
+        clearInterval(id);
+      }
+    }, SAVED_ANIM_FRAME_MS);
+    return () => clearInterval(id);
+  }, [confirmation.created.eventId]);
+
+  const { created, draft, calendarColor } = confirmation;
+  const startDate = useMemo(
+    () => parseDateInput(created.startDate, created.isAllDay),
+    [created.isAllDay, created.startDate],
+  );
+  const endDate = useMemo(() => parseDateInput(created.endDate, created.isAllDay), [created.endDate, created.isAllDay]);
+  const summaryText = useMemo(
+    () => formatEventSummary(startDate, endDate, created.isAllDay),
+    [created.isAllDay, endDate, startDate],
+  );
+  const alertDisplay = formatAlertDisplay(draft.alertValue);
+  const appearance = environment.appearance === "light" ? "light" : "dark";
+  const progress = Math.min(1, (animStep + 0.5) / SAVED_ANIM_STEPS);
+
+  const viz = useMemo(
+    () =>
+      renderSavedConfirmationVisualization({
+        title: created.title,
+        startDate,
+        endDate,
+        isAllDay: created.isAllDay,
+        calendarTitle: created.calendarTitle,
+        calendarSource: created.calendarSource,
+        calendarColor,
+        location: draft.location,
+        alertLabel: alertDisplay,
+        appearance,
+        progress: animStep >= SAVED_ANIM_STEPS ? 1 : progress,
+      }),
+    [
+      alertDisplay,
+      animStep,
+      appearance,
+      calendarColor,
+      created.calendarSource,
+      created.calendarTitle,
+      created.isAllDay,
+      created.title,
+      draft.location,
+      endDate,
+      progress,
+      startDate,
+    ],
+  );
+
+  const copySummary = [
+    created.title,
+    summaryText,
+    `Calendar: ${created.calendarTitle} (${created.calendarSource})`,
+    draft.location.trim() ? `Location: ${draft.location.trim()}` : null,
+    draft.url.trim() ? `URL: ${draft.url.trim()}` : null,
+    draft.notes.trim() ? `Notes: ${draft.notes.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const handleDone = async () => {
+    try {
+      await closeMainWindow({ clearRootSearch: true });
+      await popToRoot({ clearSearchBar: true });
+    } catch {
+      // Ignore close cleanup failures
+    }
+  };
+
+  const handleOpenCalendarApp = async () => {
+    try {
+      await open("/System/Applications/Calendar.app");
+    } catch (err) {
+      await showFailureToast(err, { title: "Could not open Apple Calendar" });
+    }
+  };
+
+  return (
+    <Detail
+      navigationTitle={isRoot ? undefined : "Event Added"}
+      markdown={`![Event added confirmation](${viz.dataUri})`}
+      metadata={
+        <Detail.Metadata>
+          <Detail.Metadata.TagList title="Status">
+            <Detail.Metadata.TagList.Item text="Added to Calendar" color={Color.Green} />
+          </Detail.Metadata.TagList>
+          <Detail.Metadata.Label title="When" text={summaryText} />
+          <Detail.Metadata.TagList title="Calendar">
+            <Detail.Metadata.TagList.Item
+              text={`${created.calendarTitle} (${created.calendarSource})`}
+              color={calendarColor || Color.Green}
+            />
+          </Detail.Metadata.TagList>
+          {draft.location.trim().length > 0 && <Detail.Metadata.Label title="Location" text={draft.location.trim()} />}
+          <Detail.Metadata.Label title="Alert" text={alertDisplay} />
+          {isSafeHttpUrl(draft.url.trim()) && (
+            <Detail.Metadata.Link title="Link" target={draft.url.trim()} text={draft.url.trim()} />
+          )}
+          {draft.notes.trim().length > 0 && (
+            <Detail.Metadata.Label
+              title="Notes"
+              text={
+                draft.notes.trim().length > 100 ? `${draft.notes.trim().slice(0, 99).trimEnd()}…` : draft.notes.trim()
+              }
+            />
+          )}
+        </Detail.Metadata>
+      }
+      actions={
+        <ActionPanel>
+          <ActionPanel.Section title="Complete">
+            <Action title="Done" icon={Icon.CheckCircle} onAction={() => void handleDone()} />
+            <Action
+              title="Add Another Event"
+              icon={Icon.PlusCircle}
+              shortcut={Keyboard.Shortcut.Common.New}
+              onAction={onAddAnother}
+            />
+            <Action
+              title="Open Apple Calendar"
+              icon={Icon.Calendar}
+              shortcut={Keyboard.Shortcut.Common.Open}
+              onAction={() => void handleOpenCalendarApp()}
+            />
+          </ActionPanel.Section>
+          <ActionPanel.Section title="Details">
+            <Action.CopyToClipboard
+              title="Copy Event Summary"
+              icon={Icon.Clipboard}
+              shortcut={Keyboard.Shortcut.Common.Copy}
+              content={copySummary}
+            />
+            {isSafeHttpUrl(draft.url.trim()) && (
+              <Action.OpenInBrowser title="Open Event Link" icon={Icon.Globe} url={draft.url.trim()} />
+            )}
+            <Action
+              title="Open Extension Preferences"
+              icon={Icon.Gear}
+              shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+              onAction={openExtensionPreferences}
+            />
+          </ActionPanel.Section>
+        </ActionPanel>
+      }
+    />
+  );
 }
 
 // =========================================================================
 // PUSHED SCREEN: REFINE NATURAL-LANGUAGE PROMPT
 // =========================================================================
+const PARSING_FRAME_MS = 100;
+
+interface ParsingEventViewProps {
+  promptText: string;
+  modelLabel: string;
+  mode: "parse" | "reparse" | "selection";
+  isRoot: boolean;
+  cancelTitle?: string;
+  onCancel: () => void;
+}
+
+function ParsingEventView({
+  promptText,
+  modelLabel,
+  mode,
+  isRoot,
+  cancelTitle = "Edit Prompt",
+  onCancel,
+}: ParsingEventViewProps) {
+  const startedAtRef = useRef<number>(Date.now());
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
+
+  useEffect(() => {
+    startedAtRef.current = Date.now();
+    setElapsedMs(0);
+    const id = setInterval(() => {
+      setElapsedMs(Date.now() - startedAtRef.current);
+    }, PARSING_FRAME_MS);
+    return () => clearInterval(id);
+  }, [promptText, mode]);
+
+  const appearance = environment.appearance === "light" ? "light" : "dark";
+  const viz = useMemo(
+    () =>
+      renderParsingVisualization({
+        prompt: promptText,
+        modelLabel,
+        appearance,
+        elapsedMs,
+        now: new Date(startedAtRef.current),
+        mode,
+      }),
+    [appearance, elapsedMs, mode, modelLabel, promptText],
+  );
+
+  const cleanedPrompt = promptText.replace(/\s+/g, " ").trim();
+
+  return (
+    <Detail
+      isLoading={true}
+      navigationTitle={isRoot ? undefined : mode === "reparse" ? "Reparsing Event" : "Parsing Event"}
+      markdown={`![Parsing calendar preview](${viz.dataUri})`}
+      metadata={
+        <Detail.Metadata>
+          <Detail.Metadata.Label
+            title="Prompt"
+            text={cleanedPrompt || (mode === "selection" ? "Reading selected text…" : "Preparing prompt…")}
+          />
+          <Detail.Metadata.TagList title="Status">
+            <Detail.Metadata.TagList.Item
+              text={viz.stageLabel}
+              color={mode === "reparse" ? Color.Purple : Color.Blue}
+            />
+          </Detail.Metadata.TagList>
+          <Detail.Metadata.Label title="Model" text={modelLabel} />
+        </Detail.Metadata>
+      }
+      actions={
+        <ActionPanel>
+          <Action
+            title={cancelTitle}
+            icon={Icon.Pencil}
+            shortcut={{ modifiers: ["cmd"], key: "r" }}
+            onAction={onCancel}
+          />
+          <Action
+            title="Open Extension Preferences"
+            icon={Icon.Gear}
+            shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
+            onAction={openExtensionPreferences}
+          />
+        </ActionPanel>
+      }
+    />
+  );
+}
+
 interface RefinePromptFormProps {
   initialPrompt: string;
   calendars: CalendarInfo[];
@@ -474,7 +677,7 @@ interface RefinePromptFormProps {
   prefs: Preferences;
   modelLabel: string;
   onParsed: (draft: EventDraft) => void;
-  onCalendarsReloaded: (calendars: CalendarInfo[], error: string | null) => void;
+  onCalendarsReloaded: (calendars: CalendarInfo[], error: string | null, loaded: boolean) => void;
 }
 
 function RefinePromptForm({
@@ -492,11 +695,14 @@ function RefinePromptForm({
   const [calendars, setCalendars] = useState<CalendarInfo[]>(initialCalendars);
   const [calendarError, setCalendarError] = useState<string | null>(initialCalendarError);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const activeToastRef = useRef<Toast | null>(null);
   const parseRequestIdRef = useRef<number>(0);
 
   useEffect(() => {
     return () => {
+      parseRequestIdRef.current += 1;
       activeAbortRef.current?.abort();
+      void activeToastRef.current?.hide();
     };
   }, []);
 
@@ -505,7 +711,7 @@ function RefinePromptForm({
       const loaded = await listCalendars();
       setCalendars(loaded);
       setCalendarError(null);
-      onCalendarsReloaded(loaded, null);
+      onCalendarsReloaded(loaded, null, true);
       await showToast({
         style: Toast.Style.Success,
         title: `Loaded ${loaded.length} ${loaded.length === 1 ? "calendar" : "calendars"}`,
@@ -514,7 +720,7 @@ function RefinePromptForm({
       const msg = err instanceof Error ? err.message : String(err);
       const isTimeout = err instanceof EventKitError && err.code === "PERMISSION_TIMEOUT";
       setCalendarError(msg);
-      onCalendarsReloaded(calendars, msg);
+      onCalendarsReloaded(calendars, msg, true);
       await showFailureToast(err, {
         title: isTimeout ? "Calendar permission timed out" : "Calendar access needed",
       });
@@ -544,6 +750,7 @@ function RefinePromptForm({
         title: "Parsing event…",
         message: modelLabel,
       });
+      activeToastRef.current = toast;
 
       try {
         const parsed = await parseNaturalLanguageEvent(cleaned, prefs, calendars, new Date(), controller.signal);
@@ -551,9 +758,14 @@ function RefinePromptForm({
           return;
         }
         const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars);
+        // Re-check cancellation after async default-calendar lookup before applying state or navigating (P2 #17).
+        if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
+          return;
+        }
         toast.style = Toast.Style.Success;
         toast.title = "Ready to confirm";
-        toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
+        toast.message = formatParseReadyToastMessage(nextDraft);
+        activeToastRef.current = null;
         onParsed(nextDraft);
         pop();
       } catch (err) {
@@ -564,6 +776,7 @@ function RefinePromptForm({
         toast.style = Toast.Style.Failure;
         toast.title = "Failed to parse event";
         toast.message = message;
+        activeToastRef.current = null;
         if (message.toLowerCase().includes("api key")) {
           toast.primaryAction = {
             title: "Open Preferences",
@@ -600,6 +813,25 @@ function RefinePromptForm({
       await showFailureToast(err, { title: "Could not read selected text" });
     }
   };
+
+  if (isLoading) {
+    return (
+      <ParsingEventView
+        promptText={promptText}
+        modelLabel={modelLabel}
+        mode="reparse"
+        isRoot={false}
+        cancelTitle="Back to Prompt"
+        onCancel={() => {
+          parseRequestIdRef.current += 1;
+          activeAbortRef.current?.abort();
+          void activeToastRef.current?.hide();
+          activeToastRef.current = null;
+          setIsLoading(false);
+        }}
+      />
+    );
+  }
 
   return (
     <Form
@@ -664,28 +896,34 @@ function RefinePromptForm({
 interface EditEventFormProps {
   initialDraft: EventDraft;
   calendars: CalendarInfo[];
+  calendarsLoaded: boolean;
   calendarError: string | null;
   prefs: Preferences;
   modelLabel: string;
+  saveLockRef: MutableRefObject<WorkflowSaveLock>;
   onDraftChange: (draft: EventDraft) => void;
-  onCalendarsReloaded: (calendars: CalendarInfo[], error: string | null) => void;
+  onCalendarsReloaded: (calendars: CalendarInfo[], error: string | null, loaded: boolean) => void;
+  onSaved: (confirmation: SavedConfirmationState) => void;
 }
 
 function EditEventForm({
   initialDraft,
   calendars: initialCalendars,
+  calendarsLoaded: initialCalendarsLoaded,
   calendarError: initialCalendarError,
   prefs,
   modelLabel,
+  saveLockRef,
   onDraftChange,
   onCalendarsReloaded,
+  onSaved,
 }: EditEventFormProps) {
   const { pop } = useNavigation();
   const [draft, setDraft] = useState<EventDraft>(initialDraft);
   const [calendars, setCalendars] = useState<CalendarInfo[]>(initialCalendars);
+  const [calendarsLoaded, setCalendarsLoaded] = useState<boolean>(initialCalendarsLoaded);
   const [calendarError, setCalendarError] = useState<string | null>(initialCalendarError);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const isSavingRef = useRef<boolean>(false);
 
   const alertOptions = useMemo(() => buildAlertOptions(draft.alertValue), [draft.alertValue]);
 
@@ -705,8 +943,9 @@ function EditEventForm({
       try {
         const [loaded, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
         setCalendars(loaded);
+        setCalendarsLoaded(true);
         setCalendarError(null);
-        onCalendarsReloaded(loaded, null);
+        onCalendarsReloaded(loaded, null, true);
         updateDraft((prev) => {
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
@@ -723,8 +962,9 @@ function EditEventForm({
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isTimeout = err instanceof EventKitError && err.code === "PERMISSION_TIMEOUT";
+        setCalendarsLoaded(true);
         setCalendarError(msg);
-        onCalendarsReloaded(calendars, msg);
+        onCalendarsReloaded(calendars, msg, true);
         await showFailureToast(err, {
           title: isTimeout ? "Calendar permission timed out" : "Calendar access needed",
         });
@@ -734,15 +974,33 @@ function EditEventForm({
   );
 
   const handleSave = async () => {
-    if (isSavingRef.current) return;
-    isSavingRef.current = true;
+    if (saveLockRef.current.inFlight || saveLockRef.current.committed) return;
+    saveLockRef.current.inFlight = true;
     setIsLoading(true);
     try {
-      await saveEventDraft(draft, calendars, calendarError, () => {
-        void handleReloadCalendars(false);
-      });
+      const created = await saveEventDraft(
+        draft,
+        calendars,
+        calendarsLoaded,
+        calendarError,
+        saveLockRef.current,
+        () => {
+          void handleReloadCalendars(false);
+        },
+      );
+      if (created) {
+        const matchedCal = calendars.find((c) => c.id === created.calendarId || c.id === draft.calendarId);
+        onSaved({
+          created,
+          draft,
+          calendarColor: matchedCal?.color,
+        });
+        pop();
+      }
     } finally {
-      isSavingRef.current = false;
+      if (!saveLockRef.current.committed) {
+        saveLockRef.current.inFlight = false;
+      }
       setIsLoading(false);
     }
   };
@@ -779,10 +1037,11 @@ function EditEventForm({
                   setDraft(nextDraft);
                   onDraftChange(nextDraft);
                 }}
-                onCalendarsReloaded={(loaded, err) => {
+                onCalendarsReloaded={(loaded, err, isLoaded) => {
                   setCalendars(loaded);
+                  setCalendarsLoaded(isLoaded);
                   setCalendarError(err);
-                  onCalendarsReloaded(loaded, err);
+                  onCalendarsReloaded(loaded, err, isLoaded);
                 }}
               />
             }
@@ -819,6 +1078,12 @@ function EditEventForm({
         <Form.Description
           title="Calendar Access"
           text={`${calendarError} (Press ⌘⇧C to retry without losing your edits.)`}
+        />
+      )}
+      {!calendarError && calendarsLoaded && calendars.length === 0 && (
+        <Form.Description
+          title="Calendar Access"
+          text="No writable calendars were found in macOS Calendar. Enable a writable calendar and press ⌘⇧C to refresh."
         />
       )}
 
@@ -873,7 +1138,7 @@ function EditEventForm({
         onChange={(newStart) => {
           if (!newStart) return;
           updateDraft((prev) => {
-            const prevDuration = Math.max(15 * 60_000, prev.endDate.getTime() - prev.startDate.getTime());
+            const prevDuration = Math.max(60_000, prev.endDate.getTime() - prev.startDate.getTime());
             let nextEnd = prev.endDate;
             if (!prev.isAllDay && newStart.getTime() >= prev.endDate.getTime()) {
               nextEnd = new Date(newStart.getTime() + prevDuration);
@@ -899,7 +1164,12 @@ function EditEventForm({
         value={draft.endDate}
         onChange={(newEnd) => {
           if (newEnd) {
-            updateDraft((prev) => ({ ...prev, endDate: newEnd }));
+            updateDraft((prev) => ({
+              ...prev,
+              endDate: newEnd,
+              sourceTimezone: null,
+              sourceTimeSummary: null,
+            }));
           }
         }}
       />
@@ -950,118 +1220,146 @@ function EditEventForm({
 interface ConfirmEventViewProps {
   initialDraft: EventDraft;
   calendars: CalendarInfo[];
+  calendarsLoaded: boolean;
   calendarError: string | null;
   prefs: Preferences;
   modelLabel: string;
   isRoot: boolean;
+  saveLockRef: MutableRefObject<WorkflowSaveLock>;
   forceDayView?: boolean;
   entryFromMonthVariant?: "month" | "far";
-  initialSchedule?: {
-    windowStart: string;
-    windowEnd: string;
-    events: ExistingCalendarEvent[];
-  };
+  initialSchedule?: ScheduleSnapshot;
   onDraftSync?: (draft: EventDraft) => void;
   onReturnFromDayView?: (snapshot: VizViewSnapshot) => void;
-  onCalendarsReloaded?: (calendars: CalendarInfo[], error: string | null) => void;
+  onScheduleSynced?: (snapshot: ScheduleSnapshot) => void;
+  onCalendarsReloaded?: (calendars: CalendarInfo[], error: string | null, loaded: boolean) => void;
   onPromptUpdated?: (promptText: string) => void;
-}
-
-function shouldStartInMonthView(draft: EventDraft, forceDayView: boolean): boolean {
-  if (forceDayView) return false;
-  const now = new Date();
-  const deltaDays = diffDaysLocal(now, draft.startDate);
-  const spanDays = Math.max(1, diffDaysLocal(draft.startDate, draft.endDate) + 1);
-  const dayKey = formatLocalDateOnly(draft.startDate);
-  const endDayKey = formatLocalDateOnly(draft.endDate);
-  const crossesMidnightTimed = !draft.isAllDay && dayKey !== endDayKey;
-  if (draft.sourceTimezone && !draft.isAllDay) return false;
-  if (crossesMidnightTimed && spanDays <= 2) return false;
-  if (spanDays > 1) return false;
-  if (draft.alternateDates.length > 0 && deltaDays >= 0 && deltaDays <= 21) return false;
-  return deltaDays < -2 || deltaDays > 6;
+  onSaved?: (confirmation: SavedConfirmationState) => void;
+  onAddAnother?: () => void;
 }
 
 function ConfirmEventView({
   initialDraft,
   calendars: initialCalendars,
+  calendarsLoaded: initialCalendarsLoaded,
   calendarError: initialCalendarError,
   prefs,
   modelLabel,
   isRoot,
+  saveLockRef,
   forceDayView = false,
   entryFromMonthVariant,
   initialSchedule,
   onDraftSync,
   onReturnFromDayView,
+  onScheduleSynced,
   onCalendarsReloaded,
   onPromptUpdated,
+  onSaved,
+  onAddAnother,
 }: ConfirmEventViewProps) {
   const { push, pop } = useNavigation();
   const [draft, setDraft] = useState<EventDraft>(initialDraft);
   const [calendars, setCalendars] = useState<CalendarInfo[]>(initialCalendars);
+  const [calendarsLoaded, setCalendarsLoaded] = useState<boolean>(initialCalendarsLoaded);
   const [calendarError, setCalendarError] = useState<string | null>(initialCalendarError);
   const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [savedConfirmation, setSavedConfirmation] = useState<SavedConfirmationState | null>(null);
   const [lockedToMonthView, setLockedToMonthView] = useState<boolean>(() =>
     shouldStartInMonthView(initialDraft, forceDayView),
   );
+  const [frameTick, setFrameTick] = useState<number>(0);
+
+  // Minute-aligned clock tick so NOW line, "In progress" badge, and midnight rollover stay fresh (P3 #3).
+  const [clockMinute, setClockMinute] = useState<number>(() => Math.floor(Date.now() / 60_000));
+  useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+    const msUntilNextMinute = 60_000 - (Date.now() % 60_000) + 50;
+    const timeoutId = setTimeout(() => {
+      setClockMinute(Math.floor(Date.now() / 60_000));
+      intervalId = setInterval(() => {
+        setClockMinute(Math.floor(Date.now() / 60_000));
+      }, 60_000);
+    }, msUntilNextMinute);
+    return () => {
+      clearTimeout(timeoutId);
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, []);
+  const now = useMemo(() => {
+    void clockMinute;
+    return new Date();
+  }, [clockMinute]);
 
   const timeAxisRef = useRef<TimeAxisWindow | null>(
     initialDraft.isAllDay ? null : computeStableTimeAxis(initialDraft.startDate, initialDraft.endDate, null, 8),
   );
-  const prevVizViewRef = useRef<VizViewSnapshot | null>(null);
   const latestSnapshotRef = useRef<VizViewSnapshot | null>(null);
-  const inFlightTransitionRef = useRef<ActiveVizTransition | null>(null);
   const onReturnFromDayViewRef = useRef(onReturnFromDayView);
   onReturnFromDayViewRef.current = onReturnFromDayView;
-  const didSaveRef = useRef<boolean>(false);
-  const [returnEpoch, setReturnEpoch] = useState<number>(0);
-  const [activeVizTransition, setActiveVizTransition] = useState<ActiveVizTransition | null>(() => {
-    if (!forceDayView || !entryFromMonthVariant || initialDraft.isAllDay) return null;
-    const initialDayKey = formatLocalDateOnly(initialDraft.startDate);
-    const initialConflicts = detectConflicts(
-      initialDraft.startDate,
-      initialDraft.endDate,
-      false,
-      initialSchedule?.events ?? [],
-    );
-    const hasInitialConflict = initialConflicts.overlappingTimed.length > 0;
-    const splitEventKeys = initialConflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
-    const overlapLabel = hasInitialConflict
-      ? initialConflicts.overlappingTimed.length === 1
-        ? `${initialConflicts.overlappingTimed[0].overlapMinutes}m Overlap`
-        : `${initialConflicts.overlappingTimed.length} Overlaps`
-      : undefined;
-    return {
-      type: "month-day-zoom",
-      direction: "month-to-day",
-      monthVariant: entryFromMonthVariant,
-      monthDayKey: initialDayKey,
-      dayKey: initialDayKey,
-      fromStart: initialDraft.startDate,
-      fromEnd: initialDraft.endDate,
-      toStart: initialDraft.startDate,
-      toEnd: initialDraft.endDate,
-      daySideConflict: hasInitialConflict,
-      splitEventKeys,
-      overlapLabel,
-      stepIndex: 0,
-    };
-  });
-  const isSavingRef = useRef<boolean>(false);
+
+  // Single authoritative transition controller (P2 #1, P2 #2).
+  const transitionStateRef = useRef<TransitionControllerState | null>(null);
+  if (transitionStateRef.current === null) {
+    if (forceDayView && entryFromMonthVariant && !initialDraft.isAllDay) {
+      const initialDayKey = formatLocalDateOnly(initialDraft.startDate);
+      const initialConflicts = detectConflicts(
+        initialDraft.startDate,
+        initialDraft.endDate,
+        false,
+        initialSchedule?.result.events ?? [],
+      );
+      const hasInitialConflict = initialConflicts.overlappingTimed.length > 0;
+      const splitEventKeys = initialConflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
+      const overlapLabel = hasInitialConflict
+        ? initialConflicts.overlappingTimed.length === 1
+          ? `${initialConflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+          : `${initialConflicts.overlappingTimed.length} Overlaps`
+        : undefined;
+      transitionStateRef.current = createTransitionControllerState({
+        type: "month-day-zoom",
+        direction: "month-to-day",
+        monthVariant: entryFromMonthVariant,
+        monthDayKey: initialDayKey,
+        dayKey: initialDayKey,
+        fromStart: initialDraft.startDate,
+        fromEnd: initialDraft.endDate,
+        toStart: initialDraft.startDate,
+        toEnd: initialDraft.endDate,
+        daySideConflict: hasInitialConflict,
+        splitEventKeys,
+        overlapLabel,
+        startZoomT: 0,
+        stepIndex: 0,
+      });
+    } else {
+      transitionStateRef.current = createTransitionControllerState(null);
+    }
+  }
+
   const isParsingRef = useRef<boolean>(false);
+  const [isReparsing, setIsReparsing] = useState<boolean>(false);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const activeToastRef = useRef<Toast | null>(null);
   const parseRequestIdRef = useRef<number>(0);
   const didMountDraftSyncRef = useRef<boolean>(false);
+  const cachedScheduleRef = useRef<ScheduleSnapshot | null>(initialSchedule ?? null);
 
   useEffect(() => {
     return () => {
+      parseRequestIdRef.current += 1;
       activeAbortRef.current?.abort();
-      if (forceDayView && !isSavingRef.current && !didSaveRef.current && latestSnapshotRef.current) {
+      void activeToastRef.current?.hide();
+      if (
+        forceDayView &&
+        !saveLockRef.current.inFlight &&
+        !saveLockRef.current.committed &&
+        latestSnapshotRef.current
+      ) {
         onReturnFromDayViewRef.current?.(latestSnapshotRef.current);
       }
     };
-  }, [forceDayView]);
+  }, [forceDayView, saveLockRef]);
 
   useEffect(() => {
     if (!didMountDraftSyncRef.current) {
@@ -1080,47 +1378,108 @@ function ConfirmEventView({
   const preferMonthView = !forceDayView && lockedToMonthView;
 
   const contextWindow = useMemo(
-    () => computeContextWindow(draft.startDate, draft.endDate, draft.isAllDay, new Date(), preferMonthView),
-    [draft.startDate, draft.endDate, draft.isAllDay, preferMonthView],
+    () => computeContextWindow(draft.startDate, draft.endDate, draft.isAllDay, now, preferMonthView),
+    [draft.startDate, draft.endDate, draft.isAllDay, now, preferMonthView],
+  );
+  const focusWindow = useMemo(
+    () => computeFocusWindow(draft.startDate, draft.endDate, draft.isAllDay),
+    [draft.startDate, draft.endDate, draft.isAllDay],
   );
 
-  const matchesInitialSchedule = Boolean(
-    initialSchedule &&
-    Date.parse(initialSchedule.windowStart) <= Date.parse(contextWindow.windowStart) &&
-    Date.parse(initialSchedule.windowEnd) >= Date.parse(contextWindow.windowEnd),
-  );
-  const canFetchSchedule = Boolean(!calendarError && calendars.length > 0);
+  // Read access is independent of whether writable calendars exist (P2 #20).
+  // Never disable Day View's fetch permanently with an inherited snapshot (P1 #8).
+  const canFetchSchedule = Boolean(calendarsLoaded && !calendarError);
   const {
-    data: fetchedExistingEvents,
+    data: fetchedSchedule,
     isLoading: isScheduleLoading,
     error: scheduleError,
     revalidate: revalidateSchedule,
   } = usePromise(
-    async (windowStart: string, windowEnd: string) => listCalendarEvents(windowStart, windowEnd),
-    [contextWindow.windowStart, contextWindow.windowEnd],
+    async (windowStart: string, windowEnd: string, focusStartDate: string, focusEndDate: string) => {
+      const result = await listCalendarEvents(windowStart, windowEnd, { focusStartDate, focusEndDate });
+      return {
+        result,
+        requestWindowStartMs: Date.parse(windowStart),
+        requestWindowEndMs: Date.parse(windowEnd),
+        focusStartMs: Date.parse(focusStartDate),
+        focusEndMs: Date.parse(focusEndDate),
+        fetchedAt: Date.now(),
+      } as ScheduleSnapshot;
+    },
+    [contextWindow.windowStart, contextWindow.windowEnd, focusWindow.focusStartDate, focusWindow.focusEndDate],
     {
-      execute: canFetchSchedule && !matchesInitialSchedule,
+      execute: canFetchSchedule,
     },
   );
 
-  const resolvedExistingEvents = matchesInitialSchedule ? initialSchedule!.events : fetchedExistingEvents;
-  const scheduleStatus: ScheduleStatus =
-    calendarError || (!matchesInitialSchedule && scheduleError)
-      ? "error"
-      : !matchesInitialSchedule && (!canFetchSchedule || isScheduleLoading || resolvedExistingEvents === undefined)
-        ? "loading"
-        : "ready";
+  useEffect(() => {
+    if (!fetchedSchedule) return;
+    if (!cachedScheduleRef.current || fetchedSchedule.fetchedAt >= cachedScheduleRef.current.fetchedAt) {
+      cachedScheduleRef.current = fetchedSchedule;
+    }
+    onScheduleSynced?.(fetchedSchedule);
+  }, [fetchedSchedule, onScheduleSynced]);
+
+  const { activeSchedule, scheduleStatus } = useMemo(() => {
+    const reqWinStartMs = Date.parse(contextWindow.windowStart);
+    const reqWinEndMs = Date.parse(contextWindow.windowEnd);
+    const reqFocusStartMs = Date.parse(focusWindow.focusStartDate);
+    const reqFocusEndMs = Date.parse(focusWindow.focusEndDate);
+
+    const candidates = [fetchedSchedule, cachedScheduleRef.current, initialSchedule]
+      .filter((s): s is ScheduleSnapshot => Boolean(s))
+      .sort((a, b) => b.fetchedAt - a.fetchedAt);
+
+    // Prefer a fresh snapshot covering both the display window and exact focus interval,
+    // falling back to a cached snapshot that still covers the draft's focus interval while
+    // a broader display window loads (P2 #4). Never present an uncovered window as ready.
+    const fullMatch = candidates.find((c) =>
+      snapshotCoversDisplayWindow(c, reqWinStartMs, reqWinEndMs, reqFocusStartMs, reqFocusEndMs),
+    );
+    const focusMatch = fullMatch ?? candidates.find((c) => snapshotCoversFocus(c, reqFocusStartMs, reqFocusEndMs));
+
+    if (calendarError) {
+      return { activeSchedule: null as ScheduleSnapshot | null, scheduleStatus: "error" as ScheduleStatus };
+    }
+    if (!canFetchSchedule) {
+      return { activeSchedule: null as ScheduleSnapshot | null, scheduleStatus: "loading" as ScheduleStatus };
+    }
+    if (scheduleError && !fullMatch) {
+      return {
+        activeSchedule: focusMatch ?? null,
+        scheduleStatus: "error" as ScheduleStatus,
+      };
+    }
+    if (!focusMatch) {
+      return { activeSchedule: null as ScheduleSnapshot | null, scheduleStatus: "loading" as ScheduleStatus };
+    }
+    if (!focusMatch.result.focusCovered) {
+      return { activeSchedule: focusMatch, scheduleStatus: "partial" as ScheduleStatus };
+    }
+    return { activeSchedule: focusMatch, scheduleStatus: "ready" as ScheduleStatus };
+  }, [
+    calendarError,
+    canFetchSchedule,
+    contextWindow.windowEnd,
+    contextWindow.windowStart,
+    fetchedSchedule,
+    focusWindow.focusEndDate,
+    focusWindow.focusStartDate,
+    initialSchedule,
+    scheduleError,
+  ]);
 
   const existingEvents: ExistingCalendarEvent[] = useMemo(
-    () => (scheduleStatus === "ready" ? (resolvedExistingEvents ?? []) : []),
-    [resolvedExistingEvents, scheduleStatus],
+    () => (scheduleStatus === "ready" || scheduleStatus === "partial" ? (activeSchedule?.result.events ?? []) : []),
+    [activeSchedule, scheduleStatus],
   );
 
   const handleCalendarsSync = useCallback(
-    (loaded: CalendarInfo[], err: string | null) => {
+    (loaded: CalendarInfo[], err: string | null, isLoaded: boolean) => {
       setCalendars(loaded);
+      setCalendarsLoaded(isLoaded);
       setCalendarError(err);
-      onCalendarsReloaded?.(loaded, err);
+      onCalendarsReloaded?.(loaded, err, isLoaded);
     },
     [onCalendarsReloaded],
   );
@@ -1129,7 +1488,7 @@ function ConfirmEventView({
     async (showSuccessToast = false) => {
       try {
         const [loaded, savedDefault] = await Promise.all([listCalendars(), getSavedDefaultCalendar()]);
-        handleCalendarsSync(loaded, null);
+        handleCalendarsSync(loaded, null, true);
         setDraft((prev) => {
           if (prev.calendarId && loaded.some((c) => c.id === prev.calendarId)) {
             return prev;
@@ -1137,22 +1496,27 @@ function ConfirmEventView({
           const resolved = resolveCalendarSelection(loaded, null, savedDefault.calendarLabel, savedDefault.calendarId);
           return { ...prev, calendarId: resolved.calendarId ?? "" };
         });
+        // Always revalidate schedule events alongside calendar reload (P1 #8).
+        void revalidateSchedule();
         if (showSuccessToast) {
           await showToast({
             style: Toast.Style.Success,
-            title: `Loaded ${loaded.length} ${loaded.length === 1 ? "calendar" : "calendars"}`,
+            title:
+              loaded.length === 0
+                ? "Refreshed schedule (0 writable calendars)"
+                : `Refreshed ${loaded.length} ${loaded.length === 1 ? "calendar" : "calendars"} & schedule`,
           });
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isTimeout = err instanceof EventKitError && err.code === "PERMISSION_TIMEOUT";
-        handleCalendarsSync(calendars, msg);
+        handleCalendarsSync(calendars, msg, true);
         await showFailureToast(err, {
           title: isTimeout ? "Calendar permission timed out" : "Calendar access needed",
         });
       }
     },
-    [calendars, handleCalendarsSync],
+    [calendars, handleCalendarsSync, revalidateSchedule],
   );
 
   const applyNewDraft = useCallback(
@@ -1162,9 +1526,10 @@ function ConfirmEventView({
       timeAxisRef.current = nextDraft.isAllDay
         ? null
         : computeStableTimeAxis(nextDraft.startDate, nextDraft.endDate, null, 8);
-      prevVizViewRef.current = null;
-      inFlightTransitionRef.current = null;
-      setActiveVizTransition(null);
+      transitionStateRef.current = resetTransitionController(
+        transitionStateRef.current ?? createTransitionControllerState(null),
+      );
+      setFrameTick((v) => v + 1);
       onPromptUpdated?.(nextDraft.promptText);
     },
     [forceDayView, onPromptUpdated],
@@ -1180,12 +1545,14 @@ function ConfirmEventView({
     const reqId = ++parseRequestIdRef.current;
 
     isParsingRef.current = true;
+    setIsReparsing(true);
     setIsBusy(true);
     const toast = await showToast({
       style: Toast.Style.Animated,
       title: "Reparsing event…",
       message: modelLabel,
     });
+    activeToastRef.current = toast;
 
     try {
       const parsed = await parseNaturalLanguageEvent(cleaned, prefs, calendars, new Date(), controller.signal);
@@ -1193,10 +1560,15 @@ function ConfirmEventView({
         return;
       }
       const nextDraft = await buildDraftFromParsed(parsed, cleaned, calendars);
+      // Re-check cancellation after async default-calendar lookup (P2 #17).
+      if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
+        return;
+      }
       applyNewDraft(nextDraft);
       toast.style = Toast.Style.Success;
       toast.title = "Ready to confirm";
-      toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
+      toast.message = formatParseReadyToastMessage(nextDraft, forceDayView);
+      activeToastRef.current = null;
     } catch (err) {
       if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
         return;
@@ -1205,6 +1577,7 @@ function ConfirmEventView({
       toast.style = Toast.Style.Failure;
       toast.title = "Failed to parse event";
       toast.message = message;
+      activeToastRef.current = null;
       if (message.toLowerCase().includes("api key")) {
         toast.primaryAction = {
           title: "Open Preferences",
@@ -1214,33 +1587,37 @@ function ConfirmEventView({
     } finally {
       if (reqId === parseRequestIdRef.current) {
         isParsingRef.current = false;
+        setIsReparsing(false);
         setIsBusy(false);
       }
     }
-  }, [applyNewDraft, calendars, draft.promptText, modelLabel, prefs]);
+  }, [applyNewDraft, calendars, draft.promptText, forceDayView, modelLabel, prefs]);
 
   const handleSnapToDateKey = useCallback((targetDateKey: string) => {
     setDraft((prev) => {
-      const targetDay = parseDateInput(targetDateKey, true);
-      const currentStartDay = parseDateInput(formatLocalDateOnly(prev.startDate), true);
-      const deltaDays = Math.round((targetDay.getTime() - currentStartDay.getTime()) / 86_400_000);
-      if (deltaDays === 0) return prev;
       const prevKey = formatLocalDateOnly(prev.startDate);
+      if (targetDateKey === prevKey) return prev;
+      const snapped = snapEventRangeToDateKey(prev.startDate, prev.endDate, targetDateKey, prev.isAllDay);
+      if (!snapped) return prev;
       const nextAlts = prev.alternateDates.filter((k) => k !== targetDateKey);
       if (!nextAlts.includes(prevKey)) nextAlts.push(prevKey);
       nextAlts.sort();
       return {
         ...prev,
-        startDate: shiftDatePreservingTime(prev.startDate, deltaDays),
-        endDate: shiftDatePreservingTime(prev.endDate, deltaDays),
+        startDate: snapped.startDate,
+        endDate: snapped.endDate,
         alternateDates: nextAlts,
+        sourceTimezone: null,
+        sourceTimeSummary: null,
       };
     });
   }, []);
 
+  // Separate explicit alternate-date snapping (⌥←/⌥→) from fixed ±7d week moves (⌥↑/⌥↓) (P2 #16).
+  // All shifts are DST-safe and clear stale timezone conversion metadata (P1 #6, P3 #8).
   const handleNudgeDays = useCallback(
-    (deltaDays: number) => {
-      if (draft.alternateDates.length > 0) {
+    (deltaDays: number, useAlternates = false) => {
+      if (useAlternates && draft.alternateDates.length > 0) {
         const currentKey = formatLocalDateOnly(draft.startDate);
         const candidates =
           deltaDays < 0
@@ -1252,12 +1629,17 @@ function ConfirmEventView({
           return;
         }
       }
-      setDraft((prev) => ({
-        ...prev,
-        startDate: shiftDatePreservingTime(prev.startDate, deltaDays),
-        endDate: shiftDatePreservingTime(prev.endDate, deltaDays),
-        alternateDates: [],
-      }));
+      setDraft((prev) => {
+        const shifted = shiftEventRangeByDays(prev.startDate, prev.endDate, deltaDays, prev.isAllDay);
+        return {
+          ...prev,
+          startDate: shifted.startDate,
+          endDate: shifted.endDate,
+          alternateDates: [],
+          sourceTimezone: null,
+          sourceTimeSummary: null,
+        };
+      });
     },
     [draft.alternateDates, draft.startDate, handleSnapToDateKey],
   );
@@ -1282,6 +1664,8 @@ function ConfirmEventView({
       return {
         ...prev,
         endDate: new Date(prev.startDate.getTime() + minutes * 60_000),
+        sourceTimezone: null,
+        sourceTimeSummary: null,
       };
     });
   }, []);
@@ -1290,9 +1674,10 @@ function ConfirmEventView({
     setDraft((prev) => toggleAllDayDraft(prev, !prev.isAllDay, prefs.defaultDurationMinutes));
   }, [prefs.defaultDurationMinutes]);
 
+  // Preserve exact draft duration (e.g. 5m stays 5m, never inflated to 15m) (P2 #10).
   const handleSnapToFreeSlot = useCallback((freeStart: Date) => {
     setDraft((prev) => {
-      const durationMs = Math.max(15 * 60_000, prev.endDate.getTime() - prev.startDate.getTime());
+      const durationMs = Math.max(60_000, prev.endDate.getTime() - prev.startDate.getTime());
       return {
         ...prev,
         startDate: freeStart,
@@ -1308,578 +1693,59 @@ function ConfirmEventView({
   }, []);
 
   const handleSave = async () => {
-    if (isSavingRef.current || isParsingRef.current) return;
-    isSavingRef.current = true;
+    if (saveLockRef.current.inFlight || saveLockRef.current.committed || isParsingRef.current) return;
+    saveLockRef.current.inFlight = true;
     setIsBusy(true);
     try {
-      const saved = await saveEventDraft(draft, calendars, calendarError, () => {
-        void reloadCalendars(false);
-      });
-      if (saved) {
-        didSaveRef.current = true;
+      const created = await saveEventDraft(
+        draft,
+        calendars,
+        calendarsLoaded,
+        calendarError,
+        saveLockRef.current,
+        () => {
+          void reloadCalendars(false);
+        },
+      );
+      if (created) {
+        const confirmation: SavedConfirmationState = {
+          created,
+          draft,
+          calendarColor: selectedCalendar?.color,
+        };
+        if (forceDayView && onSaved) {
+          onSaved(confirmation);
+          pop();
+        } else {
+          setSavedConfirmation(confirmation);
+        }
       }
     } finally {
-      isSavingRef.current = false;
+      if (!saveLockRef.current.committed) {
+        saveLockRef.current.inFlight = false;
+      }
       setIsBusy(false);
     }
   };
 
-  // Compute smooth visual transitions across all calendar scales and intra-view nudges:
-  // 1) Week <-> Month spatial camera morph (timed & all-day, both directions)
-  // 2) Week <-> Single-Day zoom (e.g. Tomorrow <-> Today or Conflict)
-  // 3) Month/Far <-> Single-Day zoom (Enter into Day View, Esc back out, or direct jumps)
-  // 4) Month <-> 12-Month Horizon morph
-  // 5) Single-Day conflict (2-col) <-> clear (1-col) split
-  // 6) Fast intra-view glides (day time/page slide, week slide, month pill/page slide)
-  const vizTransitionPlan = useMemo(() => {
-    const emptyPlan = {
-      effectiveTransition: null as ActiveVizTransition | null,
-      dayFrame: null as DayLayoutTransition | null,
-      weekDayZoomFrame: null as WeekDayZoomTransition | null,
-      weekSlideFrame: null as WeekSlideTransition | null,
-      monthSlideFrame: null as MonthSlideTransition | null,
-      weekMonthMorphFrame: null as WeekMonthMorphTransition | null,
-      monthDayZoomFrame: null as MonthDayZoomTransition | null,
-      monthFarMorphFrame: null as MonthFarMorphTransition | null,
-      snapshot: null as VizViewSnapshot | null,
-    };
+  // Authoritative pure transition planner (P2 #1, P2 #2, P2 #3).
+  const transitionOutcome = useMemo(() => {
+    void frameTick;
+    return planVizTransition(transitionStateRef.current ?? createTransitionControllerState(null), {
+      draft,
+      existingEvents,
+      now,
+      forceDayView,
+      preferMonthView,
+    });
+  }, [draft, existingEvents, now, forceDayView, preferMonthView, frameTick]);
 
-    if (returnEpoch < 0) {
-      return emptyPlan;
-    }
-
-    const now = new Date();
-    const dayKey = formatLocalDateOnly(draft.startDate);
-    const endDayKey = formatLocalDateOnly(draft.endDate);
-    const deltaDays = diffDaysLocal(now, draft.startDate);
-    const spanDays = Math.max(1, diffDaysLocal(draft.startDate, draft.endDate) + 1);
-    const sameMonth =
-      draft.startDate.getFullYear() === draft.endDate.getFullYear() &&
-      draft.startDate.getMonth() === draft.endDate.getMonth();
-    const crossesMidnightTimed = !draft.isAllDay && dayKey !== endDayKey;
-    const hasAlternates = draft.alternateDates.length > 0;
-    const conflicts = detectConflicts(draft.startDate, draft.endDate, draft.isAllDay, existingEvents);
-    const hasTimedConflict = !draft.isAllDay && conflicts.overlappingTimed.length > 0;
-    const isNearTerm = deltaDays >= -2 && deltaDays <= 6;
-
-    let targetKind: AnimatableVizKind | null = null;
-    if (forceDayView && !draft.isAllDay) {
-      targetKind = hasTimedConflict ? "conflict" : "same-day";
-    } else if (!preferMonthView && hasTimedConflict && isNearTerm) {
-      targetKind = "conflict";
-    } else if (draft.sourceTimezone && !draft.isAllDay) {
-      targetKind = null;
-    } else if (crossesMidnightTimed && spanDays <= 2) {
-      targetKind = null;
-    } else if (spanDays > 1 && !sameMonth) {
-      targetKind = null;
-    } else if (spanDays > 1 && sameMonth) {
-      targetKind = null;
-    } else if (hasAlternates && deltaDays >= 0 && deltaDays <= 21) {
-      targetKind = null;
-    } else if (!preferMonthView && deltaDays === 0 && !draft.isAllDay) {
-      targetKind = "same-day";
-    } else if (!preferMonthView && isNearTerm && !draft.isAllDay) {
-      targetKind = "week-timed";
-    } else if (!preferMonthView && isNearTerm && draft.isAllDay) {
-      targetKind = "week-allday";
-    } else if (deltaDays > 90 || draft.startDate.getFullYear() > now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0)) {
-      targetKind = "far";
-    } else {
-      targetKind = "month";
-    }
-
-    if (!targetKind) {
-      return emptyPlan;
-    }
-
-    const startMs = draft.startDate.getTime();
-    const endMs = draft.endDate.getTime();
-    const splitEventKeys = conflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
-    const overlapLabel = hasTimedConflict
-      ? conflicts.overlappingTimed.length === 1
-        ? `${conflicts.overlappingTimed[0].overlapMinutes}m Overlap`
-        : `${conflicts.overlappingTimed.length} Overlaps`
-      : undefined;
-
-    const isTargetDayView = targetKind === "conflict" || targetKind === "same-day";
-    const isTargetWeekView = targetKind === "week-timed" || targetKind === "week-allday";
-    const isTargetMonthLike = targetKind === "month" || targetKind === "far";
-
-    let effectiveTransition: ActiveVizTransition | null = null;
-    const prev = prevVizViewRef.current;
-    const currentTransition = activeVizTransition ?? inFlightTransitionRef.current;
-
-    if (
-      currentTransition &&
-      currentTransition.type === "day-split" &&
-      currentTransition.dayKey === dayKey &&
-      ((currentTransition.direction === "leave-conflict" && targetKind === "same-day") ||
-        (currentTransition.direction === "enter-conflict" && targetKind === "conflict"))
-    ) {
-      effectiveTransition = {
-        ...currentTransition,
-        toStart: draft.startDate,
-        toEnd: draft.endDate,
-        splitEventKeys: targetKind === "conflict" ? splitEventKeys : currentTransition.splitEventKeys,
-        overlapLabel: targetKind === "conflict" ? overlapLabel : currentTransition.overlapLabel,
-      };
-    } else if (
-      currentTransition &&
-      currentTransition.type === "week-day-zoom" &&
-      ((currentTransition.direction === "week-to-day" && isTargetDayView && currentTransition.focusDayKey === dayKey) ||
-        (currentTransition.direction === "day-to-week" &&
-          targetKind === "week-timed" &&
-          currentTransition.weekDayKey === dayKey))
-    ) {
-      effectiveTransition = {
-        ...currentTransition,
-        toStart: draft.startDate,
-        toEnd: draft.endDate,
-        daySideConflict:
-          currentTransition.direction === "week-to-day" ? targetKind === "conflict" : currentTransition.daySideConflict,
-        splitEventKeys:
-          currentTransition.direction === "week-to-day" ? splitEventKeys : currentTransition.splitEventKeys,
-        overlapLabel: currentTransition.direction === "week-to-day" ? overlapLabel : currentTransition.overlapLabel,
-      };
-    } else if (
-      currentTransition &&
-      currentTransition.type === "week-month-morph" &&
-      ((currentTransition.direction === "week-to-month" &&
-        targetKind === "month" &&
-        currentTransition.monthDayKey === dayKey) ||
-        (currentTransition.direction === "month-to-week" &&
-          isTargetWeekView &&
-          currentTransition.weekDayKey === dayKey &&
-          currentTransition.weekMode === (targetKind === "week-allday" ? "allday" : "timed")))
-    ) {
-      effectiveTransition = {
-        ...currentTransition,
-        toStart: draft.startDate,
-        toEnd: draft.endDate,
-        monthSideConflict:
-          currentTransition.direction === "week-to-month" ? hasTimedConflict : currentTransition.monthSideConflict,
-        overlapLabel: currentTransition.direction === "week-to-month" ? overlapLabel : currentTransition.overlapLabel,
-      };
-    } else if (
-      currentTransition &&
-      currentTransition.type === "month-day-zoom" &&
-      ((currentTransition.direction === "month-to-day" && isTargetDayView && currentTransition.dayKey === dayKey) ||
-        (currentTransition.direction === "day-to-month" &&
-          isTargetMonthLike &&
-          currentTransition.monthDayKey === dayKey))
-    ) {
-      effectiveTransition = {
-        ...currentTransition,
-        toStart: draft.startDate,
-        toEnd: draft.endDate,
-        daySideConflict:
-          currentTransition.direction === "month-to-day"
-            ? targetKind === "conflict"
-            : currentTransition.daySideConflict,
-        splitEventKeys:
-          currentTransition.direction === "month-to-day" ? splitEventKeys : currentTransition.splitEventKeys,
-        overlapLabel: currentTransition.direction === "month-to-day" ? overlapLabel : currentTransition.overlapLabel,
-      };
-    } else if (
-      currentTransition &&
-      currentTransition.type === "month-far-morph" &&
-      ((currentTransition.direction === "month-to-far" &&
-        targetKind === "far" &&
-        currentTransition.toDayKey === dayKey) ||
-        (currentTransition.direction === "far-to-month" &&
-          targetKind === "month" &&
-          currentTransition.toDayKey === dayKey))
-    ) {
-      effectiveTransition = currentTransition;
-    } else if (
-      currentTransition &&
-      currentTransition.type === "day-slide" &&
-      isTargetDayView &&
-      currentTransition.dayKey === dayKey &&
-      currentTransition.hasConflict === (targetKind === "conflict") &&
-      currentTransition.toStart.getTime() === startMs &&
-      currentTransition.toEnd.getTime() === endMs
-    ) {
-      effectiveTransition = {
-        ...currentTransition,
-        splitEventKeys,
-        overlapLabel,
-      };
-    } else if (
-      currentTransition &&
-      currentTransition.type === "week-slide" &&
-      isTargetWeekView &&
-      currentTransition.targetKind === targetKind &&
-      currentTransition.toDayKey === dayKey &&
-      currentTransition.toStart.getTime() === startMs &&
-      currentTransition.toEnd.getTime() === endMs
-    ) {
-      effectiveTransition = currentTransition;
-    } else if (
-      currentTransition &&
-      currentTransition.type === "month-slide" &&
-      isTargetMonthLike &&
-      currentTransition.targetKind === targetKind &&
-      currentTransition.toDayKey === dayKey
-    ) {
-      effectiveTransition = currentTransition;
-    } else if (prev) {
-      const wasDayView = prev.kind === "conflict" || prev.kind === "same-day";
-      const wasWeekView = prev.kind === "week-timed" || prev.kind === "week-allday";
-      const wasMonthLike = prev.kind === "month" || prev.kind === "far";
-
-      if (wasWeekView && targetKind === "month") {
-        effectiveTransition = {
-          type: "week-month-morph",
-          direction: "week-to-month",
-          weekMode: prev.kind === "week-allday" ? "allday" : "timed",
-          weekDayKey: prev.dayKey,
-          monthDayKey: dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          monthSideConflict: hasTimedConflict,
-          overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (prev.kind === "month" && isTargetWeekView) {
-        effectiveTransition = {
-          type: "week-month-morph",
-          direction: "month-to-week",
-          weekMode: targetKind === "week-allday" ? "allday" : "timed",
-          weekDayKey: dayKey,
-          monthDayKey: prev.dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          monthSideConflict: Boolean(prev.overlapLabel),
-          overlapLabel: prev.overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (prev.kind === "week-timed" && isTargetDayView) {
-        effectiveTransition = {
-          type: "week-day-zoom",
-          direction: "week-to-day",
-          focusDayKey: dayKey,
-          weekDayKey: prev.dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          daySideConflict: targetKind === "conflict",
-          splitEventKeys,
-          overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (wasDayView && targetKind === "week-timed") {
-        effectiveTransition = {
-          type: "week-day-zoom",
-          direction: "day-to-week",
-          focusDayKey: prev.dayKey,
-          weekDayKey: dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          daySideConflict: prev.kind === "conflict",
-          splitEventKeys: prev.splitEventKeys,
-          overlapLabel: prev.overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (wasMonthLike && isTargetDayView) {
-        effectiveTransition = {
-          type: "month-day-zoom",
-          direction: "month-to-day",
-          monthVariant: prev.kind === "far" ? "far" : "month",
-          monthDayKey: prev.dayKey,
-          dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          daySideConflict: targetKind === "conflict",
-          splitEventKeys,
-          overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (wasDayView && isTargetMonthLike) {
-        effectiveTransition = {
-          type: "month-day-zoom",
-          direction: "day-to-month",
-          monthVariant: targetKind === "far" ? "far" : "month",
-          monthDayKey: dayKey,
-          dayKey: prev.dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          daySideConflict: prev.kind === "conflict",
-          splitEventKeys: prev.splitEventKeys,
-          overlapLabel: prev.overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (prev.kind === "month" && targetKind === "far") {
-        effectiveTransition = {
-          type: "month-far-morph",
-          direction: "month-to-far",
-          fromDayKey: prev.dayKey,
-          toDayKey: dayKey,
-          stepIndex: 0,
-        };
-      } else if (prev.kind === "far" && targetKind === "month") {
-        effectiveTransition = {
-          type: "month-far-morph",
-          direction: "far-to-month",
-          fromDayKey: prev.dayKey,
-          toDayKey: dayKey,
-          stepIndex: 0,
-        };
-      } else if (wasDayView && isTargetDayView && prev.dayKey === dayKey && prev.kind !== targetKind) {
-        const direction = targetKind === "same-day" ? "leave-conflict" : "enter-conflict";
-        effectiveTransition = {
-          type: "day-split",
-          direction,
-          dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          splitEventKeys: direction === "leave-conflict" ? prev.splitEventKeys : splitEventKeys,
-          overlapLabel: direction === "leave-conflict" ? prev.overlapLabel : overlapLabel,
-          stepIndex: 0,
-        };
-      } else if (
-        wasDayView &&
-        isTargetDayView &&
-        (prev.dayKey !== dayKey || prev.startMs !== startMs || prev.endMs !== endMs)
-      ) {
-        const pageDir: -1 | 0 | 1 = prev.dayKey === dayKey ? 0 : dayKey > prev.dayKey ? 1 : -1;
-        effectiveTransition = {
-          type: "day-slide",
-          dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          hasConflict: targetKind === "conflict",
-          splitEventKeys,
-          overlapLabel,
-          pageDir,
-          stepIndex: 0,
-        };
-      } else if (
-        (targetKind === "week-timed" || targetKind === "week-allday") &&
-        prev.kind === targetKind &&
-        (prev.dayKey !== dayKey || prev.startMs !== startMs || prev.endMs !== endMs)
-      ) {
-        effectiveTransition = {
-          type: "week-slide",
-          targetKind,
-          fromDayKey: prev.dayKey,
-          toDayKey: dayKey,
-          fromStart: prev.visualStart,
-          fromEnd: prev.visualEnd,
-          toStart: draft.startDate,
-          toEnd: draft.endDate,
-          stepIndex: 0,
-        };
-      } else if (
-        (targetKind === "month" || targetKind === "far") &&
-        prev.kind === targetKind &&
-        prev.dayKey !== dayKey
-      ) {
-        effectiveTransition = {
-          type: "month-slide",
-          targetKind,
-          fromDayKey: prev.dayKey,
-          toDayKey: dayKey,
-          stepIndex: 0,
-        };
-      }
-    }
-
-    let dayFrame: DayLayoutTransition | null = null;
-    let weekDayZoomFrame: WeekDayZoomTransition | null = null;
-    let weekSlideFrame: WeekSlideTransition | null = null;
-    let monthSlideFrame: MonthSlideTransition | null = null;
-    let weekMonthMorphFrame: WeekMonthMorphTransition | null = null;
-    let monthDayZoomFrame: MonthDayZoomTransition | null = null;
-    let monthFarMorphFrame: MonthFarMorphTransition | null = null;
-
-    if (effectiveTransition) {
-      const steps = getTransitionSteps(effectiveTransition.type);
-      const progress = steps[Math.min(effectiveTransition.stepIndex, steps.length - 1)];
-      if (effectiveTransition.type === "day-split") {
-        dayFrame = computeDayTransitionFrame(
-          effectiveTransition.direction,
-          progress,
-          effectiveTransition.fromStart,
-          effectiveTransition.fromEnd,
-          effectiveTransition.toStart,
-          effectiveTransition.toEnd,
-          effectiveTransition.splitEventKeys,
-          effectiveTransition.overlapLabel,
-        );
-      } else if (effectiveTransition.type === "day-slide") {
-        if (progress < 0.999) {
-          dayFrame = computeDaySlideFrame(
-            progress,
-            effectiveTransition.fromStart,
-            effectiveTransition.fromEnd,
-            effectiveTransition.toStart,
-            effectiveTransition.toEnd,
-            effectiveTransition.hasConflict,
-            effectiveTransition.splitEventKeys,
-            effectiveTransition.overlapLabel,
-            effectiveTransition.pageDir,
-          );
-        }
-      } else if (effectiveTransition.type === "week-day-zoom") {
-        if (progress < 0.999) {
-          weekDayZoomFrame = computeWeekDayZoomFrame(
-            effectiveTransition.direction,
-            progress,
-            effectiveTransition.focusDayKey,
-            effectiveTransition.weekDayKey,
-            effectiveTransition.fromStart,
-            effectiveTransition.fromEnd,
-            effectiveTransition.toStart,
-            effectiveTransition.toEnd,
-            effectiveTransition.daySideConflict,
-            effectiveTransition.splitEventKeys,
-            effectiveTransition.overlapLabel,
-          );
-        }
-      } else if (effectiveTransition.type === "week-month-morph") {
-        if (progress < 0.999) {
-          weekMonthMorphFrame = computeWeekMonthMorphFrame(
-            effectiveTransition.direction,
-            effectiveTransition.weekMode,
-            progress,
-            effectiveTransition.weekDayKey,
-            effectiveTransition.monthDayKey,
-            effectiveTransition.fromStart,
-            effectiveTransition.fromEnd,
-            effectiveTransition.toStart,
-            effectiveTransition.toEnd,
-            effectiveTransition.monthSideConflict,
-            effectiveTransition.overlapLabel,
-          );
-        }
-      } else if (effectiveTransition.type === "month-day-zoom") {
-        if (progress < 0.999) {
-          monthDayZoomFrame = computeMonthDayZoomFrame(
-            effectiveTransition.direction,
-            effectiveTransition.monthVariant,
-            progress,
-            effectiveTransition.monthDayKey,
-            effectiveTransition.dayKey,
-            effectiveTransition.fromStart,
-            effectiveTransition.fromEnd,
-            effectiveTransition.toStart,
-            effectiveTransition.toEnd,
-            effectiveTransition.daySideConflict,
-            effectiveTransition.splitEventKeys,
-            effectiveTransition.overlapLabel,
-          );
-        }
-      } else if (effectiveTransition.type === "month-far-morph") {
-        if (progress < 0.999) {
-          monthFarMorphFrame = computeMonthFarMorphFrame(
-            effectiveTransition.direction,
-            progress,
-            effectiveTransition.fromDayKey,
-            effectiveTransition.toDayKey,
-          );
-        }
-      } else if (effectiveTransition.type === "week-slide") {
-        if (progress < 0.999) {
-          weekSlideFrame = computeWeekSlideFrame(
-            progress,
-            effectiveTransition.fromDayKey,
-            effectiveTransition.toDayKey,
-            effectiveTransition.fromStart,
-            effectiveTransition.fromEnd,
-            effectiveTransition.toStart,
-            effectiveTransition.toEnd,
-          );
-        }
-      } else if (effectiveTransition.type === "month-slide") {
-        if (progress < 0.999) {
-          monthSlideFrame = computeMonthSlideFrame(
-            progress,
-            effectiveTransition.fromDayKey,
-            effectiveTransition.toDayKey,
-          );
-        }
-      }
-    }
-
-    const visualStart =
-      dayFrame?.visualStartDate ??
-      weekDayZoomFrame?.visualStartDate ??
-      weekMonthMorphFrame?.visualStartDate ??
-      monthDayZoomFrame?.visualStartDate ??
-      weekSlideFrame?.visualStartDate ??
-      draft.startDate;
-    const visualEnd =
-      dayFrame?.visualEndDate ??
-      weekDayZoomFrame?.visualEndDate ??
-      weekMonthMorphFrame?.visualEndDate ??
-      monthDayZoomFrame?.visualEndDate ??
-      weekSlideFrame?.visualEndDate ??
-      draft.endDate;
-
-    const snapshot: VizViewSnapshot = {
-      dayKey,
-      kind: targetKind,
-      startMs,
-      endMs,
-      visualStart,
-      visualEnd,
-      splitEventKeys:
-        targetKind === "conflict"
-          ? splitEventKeys
-          : effectiveTransition?.type === "day-split"
-            ? effectiveTransition.splitEventKeys
-            : [],
-      overlapLabel: hasTimedConflict
-        ? overlapLabel
-        : effectiveTransition?.type === "day-split"
-          ? effectiveTransition.overlapLabel
-          : undefined,
-    };
-
-    return {
-      effectiveTransition,
-      dayFrame,
-      weekDayZoomFrame,
-      weekSlideFrame,
-      monthSlideFrame,
-      weekMonthMorphFrame,
-      monthDayZoomFrame,
-      monthFarMorphFrame,
-      snapshot,
-    };
-  }, [
-    draft.isAllDay,
-    draft.startDate,
-    draft.endDate,
-    draft.sourceTimezone,
-    draft.alternateDates,
-    existingEvents,
-    activeVizTransition,
-    forceDayView,
-    preferMonthView,
-    returnEpoch,
-  ]);
+  const vizTransitionPlan = transitionOutcome.plan;
 
   useEffect(() => {
-    prevVizViewRef.current = vizTransitionPlan.snapshot;
+    transitionStateRef.current = transitionOutcome.nextState;
     latestSnapshotRef.current = vizTransitionPlan.snapshot;
+
     if (
       !forceDayView &&
       !lockedToMonthView &&
@@ -1888,33 +1754,26 @@ function ConfirmEventView({
     ) {
       setLockedToMonthView(true);
     }
+
     const tr = vizTransitionPlan.effectiveTransition;
     if (!tr) {
-      inFlightTransitionRef.current = null;
-      if (activeVizTransition !== null) {
-        setActiveVizTransition(null);
-      }
       return;
     }
 
-    const steps = getTransitionSteps(tr.type);
-    if (tr.stepIndex >= steps.length - 1) {
-      inFlightTransitionRef.current = null;
-      if (activeVizTransition !== null) {
-        setActiveVizTransition(null);
-      }
-      return;
-    }
-
-    inFlightTransitionRef.current = tr;
     const timer = setTimeout(() => {
-      setActiveVizTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
+      const current = transitionStateRef.current;
+      if (!current) return;
+      const { nextState, changed } = advanceTransitionTick(current, tr.id, tr.stepIndex);
+      if (changed) {
+        transitionStateRef.current = nextState;
+        setFrameTick((v) => v + 1);
+      }
     }, getTransitionFrameMs(tr.type));
 
     return () => {
       clearTimeout(timer);
     };
-  }, [vizTransitionPlan, activeVizTransition, forceDayView, lockedToMonthView]);
+  }, [transitionOutcome, vizTransitionPlan, forceDayView, lockedToMonthView]);
 
   const viz = useMemo(() => {
     const stableAxis = draft.isAllDay
@@ -1928,6 +1787,7 @@ function ConfirmEventView({
       startDate: draft.startDate,
       endDate: draft.endDate,
       isAllDay: draft.isAllDay,
+      now,
       calendarTitle: selectedCalendar?.title,
       calendarColor: selectedCalendar?.color,
       location: draft.location,
@@ -1957,6 +1817,7 @@ function ConfirmEventView({
     draft.sourceTimezone,
     draft.sourceTimeSummary,
     draft.alternateDates,
+    now,
     selectedCalendar?.title,
     selectedCalendar?.color,
     existingEvents,
@@ -1974,43 +1835,78 @@ function ConfirmEventView({
 
   const handleChildDraftSync = useCallback((nextDraft: EventDraft) => {
     setDraft(nextDraft);
-    inFlightTransitionRef.current = null;
-    setActiveVizTransition(null);
+    if (transitionStateRef.current) {
+      transitionStateRef.current = clearActiveTransitionOnly(transitionStateRef.current);
+    }
   }, []);
 
-  const handleReturnFromDayView = useCallback((returnedDaySnapshot: VizViewSnapshot) => {
-    prevVizViewRef.current = returnedDaySnapshot;
-    inFlightTransitionRef.current = null;
-    setActiveVizTransition(null);
-    setReturnEpoch((n) => n + 1);
+  const handleChildScheduleSynced = useCallback((snapshot: ScheduleSnapshot) => {
+    if (!cachedScheduleRef.current || snapshot.fetchedAt >= cachedScheduleRef.current.fetchedAt) {
+      cachedScheduleRef.current = snapshot;
+    }
   }, []);
 
-  const canOpenDayView =
-    !forceDayView && !draft.isAllDay && (viz.kind === "month" || viz.kind === "far" || viz.kind === "ambiguous");
+  const handleReturnFromDayView = useCallback(
+    (returnedDaySnapshot: VizViewSnapshot) => {
+      transitionStateRef.current = applyReturnedDaySnapshot(
+        transitionStateRef.current ?? createTransitionControllerState(null),
+        returnedDaySnapshot,
+      );
+      setFrameTick((v) => v + 1);
+      // Revalidate schedule on return from Day View so parent stays fresh (P1 #8).
+      if (canFetchSchedule) {
+        void revalidateSchedule();
+      }
+    },
+    [canFetchSchedule, revalidateSchedule],
+  );
+
+  // Conflict-independent primary Enter action decision (P1 #2, P2 #3).
+  const canOpenDayView = computeCanOpenDayView(draft, forceDayView, preferMonthView, now);
+
+  const handleChildSaved = useCallback(
+    (confirmation: SavedConfirmationState) => {
+      setSavedConfirmation(confirmation);
+      if (forceDayView && onSaved) {
+        onSaved(confirmation);
+      }
+    },
+    [forceDayView, onSaved],
+  );
+
+  const handleAddAnother = useCallback(() => {
+    if (forceDayView) {
+      pop();
+      onAddAnother?.();
+      return;
+    }
+    if (onAddAnother) {
+      onAddAnother();
+      return;
+    }
+    pop();
+  }, [forceDayView, onAddAnother, pop]);
 
   const dayViewTarget = (
     <ConfirmEventView
       initialDraft={draft}
       calendars={calendars}
+      calendarsLoaded={calendarsLoaded}
       calendarError={calendarError}
       prefs={prefs}
       modelLabel={modelLabel}
       isRoot={false}
+      saveLockRef={saveLockRef}
       forceDayView
       entryFromMonthVariant={viz.kind === "far" ? "far" : viz.kind === "month" ? "month" : undefined}
-      initialSchedule={
-        scheduleStatus === "ready"
-          ? {
-              windowStart: contextWindow.windowStart,
-              windowEnd: contextWindow.windowEnd,
-              events: existingEvents,
-            }
-          : undefined
-      }
+      initialSchedule={activeSchedule ?? undefined}
       onDraftSync={handleChildDraftSync}
       onReturnFromDayView={handleReturnFromDayView}
+      onScheduleSynced={handleChildScheduleSynced}
       onCalendarsReloaded={handleCalendarsSync}
       onPromptUpdated={onPromptUpdated}
+      onSaved={handleChildSaved}
+      onAddAnother={handleAddAnother}
     />
   );
 
@@ -2018,11 +1914,14 @@ function ConfirmEventView({
     <EditEventForm
       initialDraft={draft}
       calendars={calendars}
+      calendarsLoaded={calendarsLoaded}
       calendarError={calendarError}
       prefs={prefs}
       modelLabel={modelLabel}
+      saveLockRef={saveLockRef}
       onDraftChange={setDraft}
       onCalendarsReloaded={handleCalendarsSync}
+      onSaved={handleChildSaved}
     />
   );
 
@@ -2039,7 +1938,8 @@ function ConfirmEventView({
   );
 
   const summaryText = formatEventSummary(draft.startDate, draft.endDate, draft.isAllDay);
-  const hasConflict = scheduleStatus === "ready" && viz.conflicts.overlappingTimed.length > 0;
+  const hasConflict =
+    (scheduleStatus === "ready" || scheduleStatus === "partial") && viz.conflicts.overlappingTimed.length > 0;
   const currentDurationMinutes = draft.isAllDay
     ? null
     : Math.round((draft.endDate.getTime() - draft.startDate.getTime()) / 60_000);
@@ -2068,13 +1968,48 @@ function ConfirmEventView({
   const markdownParts = [`![Calendar preview](${viz.dataUri})`];
   if (calendarError) {
     markdownParts.push(`\n> **Calendar access needed:** ${calendarError} Press \`⌘⇧C\` to retry.`);
-  } else if (!matchesInitialSchedule && scheduleError) {
+  } else if (calendarsLoaded && calendars.length === 0) {
+    markdownParts.push(
+      `\n> **No writable calendar available:** Enable a writable calendar in macOS Calendar, then press \`⌘⇧C\` to refresh.`,
+    );
+  } else if (scheduleStatus === "error") {
     markdownParts.push(`\n> **Schedule unavailable:** Could not load nearby events to check for conflicts.`);
+  } else if (scheduleStatus === "partial") {
+    markdownParts.push(
+      `\n> **Schedule partially loaded:** Too many events or too wide a range to verify every conflict.`,
+    );
+  }
+
+  if (savedConfirmation) {
+    return (
+      <SavedEventConfirmationView confirmation={savedConfirmation} isRoot={isRoot} onAddAnother={handleAddAnother} />
+    );
+  }
+
+  if (isReparsing) {
+    return (
+      <ParsingEventView
+        promptText={draft.promptText}
+        modelLabel={modelLabel}
+        mode="reparse"
+        isRoot={isRoot}
+        cancelTitle="Cancel Reparse"
+        onCancel={() => {
+          parseRequestIdRef.current += 1;
+          activeAbortRef.current?.abort();
+          void activeToastRef.current?.hide();
+          activeToastRef.current = null;
+          isParsingRef.current = false;
+          setIsReparsing(false);
+          setIsBusy(false);
+        }}
+      />
+    );
   }
 
   return (
     <Detail
-      isLoading={isBusy || (!matchesInitialSchedule && isScheduleLoading)}
+      isLoading={isBusy || (canFetchSchedule && isScheduleLoading && scheduleStatus === "loading")}
       markdown={markdownParts.join("\n")}
       metadata={
         <Detail.Metadata>
@@ -2104,6 +2039,12 @@ function ConfirmEventView({
                     : undefined
                 }
               />
+            ) : calendarsLoaded && !calendarError && calendars.length === 0 ? (
+              <Detail.Metadata.TagList.Item
+                text="No writable calendar (⌘⇧C)"
+                color={Color.Orange}
+                onAction={() => void reloadCalendars(true)}
+              />
             ) : (
               <Detail.Metadata.TagList.Item
                 text="Pick Calendar (⌘L)"
@@ -2128,6 +2069,20 @@ function ConfirmEventView({
                   }
                 }}
               />
+            ) : scheduleStatus === "partial" ? (
+              <>
+                {hasConflict && (
+                  <Detail.Metadata.TagList.Item
+                    text={`Overlaps ${viz.conflicts.overlappingTimed[0].event.title.slice(0, 18)} (${viz.conflicts.overlappingTimed[0].overlapMinutes}m)`}
+                    color={Color.Orange}
+                  />
+                )}
+                <Detail.Metadata.TagList.Item
+                  text="Schedule partially loaded"
+                  color={Color.Orange}
+                  onAction={() => void revalidateSchedule()}
+                />
+              </>
             ) : hasConflict ? (
               <>
                 <Detail.Metadata.TagList.Item
@@ -2181,11 +2136,11 @@ function ConfirmEventView({
           <Detail.Metadata.TagList title="Quick Adjust">
             <Detail.Metadata.TagList.Item
               text={prevAlt ? `⌥← ${prevAlt.slice(5)}` : "⌥← −1d"}
-              onAction={() => handleNudgeDays(-1)}
+              onAction={() => handleNudgeDays(-1, true)}
             />
             <Detail.Metadata.TagList.Item
               text={nextAlt ? `⌥→ ${nextAlt.slice(5)}` : "⌥→ +1d"}
-              onAction={() => handleNudgeDays(1)}
+              onAction={() => handleNudgeDays(1, true)}
             />
             {isTimeVertical ? (
               <>
@@ -2194,8 +2149,8 @@ function ConfirmEventView({
               </>
             ) : (
               <>
-                <Detail.Metadata.TagList.Item text="⌥↑ −1wk" onAction={() => handleNudgeDays(-7)} />
-                <Detail.Metadata.TagList.Item text="⌥↓ +1wk" onAction={() => handleNudgeDays(7)} />
+                <Detail.Metadata.TagList.Item text="⌥↑ −1wk" onAction={() => handleNudgeDays(-7, false)} />
+                <Detail.Metadata.TagList.Item text="⌥↓ +1wk" onAction={() => handleNudgeDays(7, false)} />
               </>
             )}
             <Detail.Metadata.TagList.Item
@@ -2245,13 +2200,13 @@ function ConfirmEventView({
               title={prevAlt ? `Snap to Alternate Date (${prevAlt})` : "Move Earlier (−1 Day)"}
               icon={Icon.ArrowLeft}
               shortcut={{ modifiers: ["opt"], key: "arrowLeft" }}
-              onAction={() => handleNudgeDays(-1)}
+              onAction={() => handleNudgeDays(-1, true)}
             />
             <Action
               title={nextAlt ? `Snap to Alternate Date (${nextAlt})` : "Move Later (+1 Day)"}
               icon={Icon.ArrowRight}
               shortcut={{ modifiers: ["opt"], key: "arrowRight" }}
-              onAction={() => handleNudgeDays(1)}
+              onAction={() => handleNudgeDays(1, true)}
             />
             {isTimeVertical ? (
               <>
@@ -2274,13 +2229,13 @@ function ConfirmEventView({
                   title="Move Earlier (−1 Week)"
                   icon={Icon.ArrowUp}
                   shortcut={{ modifiers: ["opt"], key: "arrowUp" }}
-                  onAction={() => handleNudgeDays(-7)}
+                  onAction={() => handleNudgeDays(-7, false)}
                 />
                 <Action
                   title="Move Later (+1 Week)"
                   icon={Icon.ArrowDown}
                   shortcut={{ modifiers: ["opt"], key: "arrowDown" }}
-                  onAction={() => handleNudgeDays(7)}
+                  onAction={() => handleNudgeDays(7, false)}
                 />
               </>
             )}
@@ -2391,7 +2346,7 @@ function ConfirmEventView({
               }
             />
             <Action
-              title="Retry Calendar Access"
+              title="Refresh Calendars & Schedule"
               icon={Icon.Calendar}
               shortcut={{ modifiers: ["cmd", "shift"], key: "c" }}
               onAction={() => void reloadCalendars(true)}
@@ -2405,6 +2360,162 @@ function ConfirmEventView({
           </ActionPanel.Section>
         </ActionPanel>
       }
+    />
+  );
+}
+
+// =========================================================================
+// PUSHED ROUTE: PARSE WITH ANIMATION -> IN-PLACE CONFIRMATION
+// =========================================================================
+interface ParseAndConfirmRouteProps {
+  promptText: string;
+  calendars: CalendarInfo[];
+  calendarsLoaded: boolean;
+  calendarError: string | null;
+  prefs: Preferences;
+  modelLabel: string;
+  saveLockRef: MutableRefObject<WorkflowSaveLock>;
+  onCalendarsReloaded: (calendars: CalendarInfo[], error: string | null, loaded: boolean) => void;
+  onPromptUpdated: (prompt: string) => void;
+  onResetForNewEvent: () => void;
+}
+
+function ParseAndConfirmRoute({
+  promptText,
+  calendars,
+  calendarsLoaded,
+  calendarError,
+  prefs,
+  modelLabel,
+  saveLockRef,
+  onCalendarsReloaded,
+  onPromptUpdated,
+  onResetForNewEvent,
+}: ParseAndConfirmRouteProps) {
+  const { pop } = useNavigation();
+  const [resolvedDraft, setResolvedDraft] = useState<EventDraft | null>(null);
+  const hasResolvedRef = useRef<boolean>(false);
+  const cancelledRef = useRef<boolean>(false);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const activeToastRef = useRef<Toast | null>(null);
+
+  const latestPropsRef = useRef({ calendars, modelLabel, pop, prefs });
+  latestPropsRef.current = { calendars, modelLabel, pop, prefs };
+
+  useEffect(() => {
+    if (hasResolvedRef.current) return;
+
+    cancelledRef.current = false;
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    let cancelled = false;
+
+    const isCancelled = () => cancelled || cancelledRef.current;
+
+    async function run() {
+      const {
+        calendars: activeCalendars,
+        modelLabel: activeModelLabel,
+        pop: activePop,
+        prefs: activePrefs,
+      } = latestPropsRef.current;
+
+      const toast = await showToast({
+        style: Toast.Style.Animated,
+        title: "Parsing event…",
+        message: activeModelLabel,
+      });
+      if (isCancelled()) {
+        void toast.hide();
+        return;
+      }
+      activeToastRef.current = toast;
+
+      try {
+        const parsed = await parseNaturalLanguageEvent(
+          promptText,
+          activePrefs,
+          activeCalendars,
+          new Date(),
+          controller.signal,
+        );
+        if (isCancelled()) {
+          return;
+        }
+        const draft = await buildDraftFromParsed(parsed, promptText, activeCalendars);
+        if (isCancelled()) {
+          return;
+        }
+        toast.style = Toast.Style.Success;
+        toast.title = "Ready to confirm";
+        toast.message = formatParseReadyToastMessage(draft);
+        activeToastRef.current = null;
+        hasResolvedRef.current = true;
+        setResolvedDraft(draft);
+      } catch (err) {
+        if (isCancelled()) {
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        toast.style = Toast.Style.Failure;
+        toast.title = "Failed to parse event";
+        toast.message = message;
+        activeToastRef.current = null;
+        if (message.toLowerCase().includes("api key")) {
+          toast.primaryAction = {
+            title: "Open Preferences",
+            onAction: () => openExtensionPreferences(),
+          };
+        }
+        activePop();
+      }
+    }
+
+    void run();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      void activeToastRef.current?.hide();
+      activeToastRef.current = null;
+    };
+  }, [promptText]);
+
+  if (resolvedDraft) {
+    return (
+      <ConfirmEventView
+        initialDraft={resolvedDraft}
+        calendars={calendars}
+        calendarsLoaded={calendarsLoaded}
+        calendarError={calendarError}
+        prefs={prefs}
+        modelLabel={modelLabel}
+        isRoot={false}
+        saveLockRef={saveLockRef}
+        onCalendarsReloaded={onCalendarsReloaded}
+        onPromptUpdated={onPromptUpdated}
+        onAddAnother={() => {
+          onResetForNewEvent();
+          pop();
+        }}
+      />
+    );
+  }
+
+  return (
+    <ParsingEventView
+      promptText={promptText}
+      modelLabel={modelLabel}
+      mode="parse"
+      isRoot={false}
+      cancelTitle="Edit Prompt"
+      onCancel={() => {
+        cancelledRef.current = true;
+        activeAbortRef.current?.abort();
+        void activeToastRef.current?.hide();
+        activeToastRef.current = null;
+        pop();
+      }}
     />
   );
 }
@@ -2431,24 +2542,24 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
   const [promptText, setPromptText] = useState<string>(initialPrompt?.trim() ?? "");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]);
+  const [calendarsLoaded, setCalendarsLoaded] = useState<boolean>(false);
   const [calendarError, setCalendarError] = useState<string | null>(null);
 
   const calendarsRef = useRef<CalendarInfo[]>([]);
+  const calendarsLoadedRef = useRef<boolean>(false);
   const calendarErrorRef = useRef<string | null>(null);
-  const didBootstrapRef = useRef<boolean>(false);
   const parseRequestIdRef = useRef<number>(0);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const activeToastRef = useRef<Toast | null>(null);
+  // Single workflow-wide save lock shared across Month, Day View, and Edit Details (P1 #7).
+  const saveLockRef = useRef<WorkflowSaveLock>({ inFlight: false, committed: false });
 
-  useEffect(() => {
-    return () => {
-      activeAbortRef.current?.abort();
-    };
-  }, []);
-
-  const syncCalendars = useCallback((loaded: CalendarInfo[], err: string | null) => {
+  const syncCalendars = useCallback((loaded: CalendarInfo[], err: string | null, isLoaded: boolean) => {
     calendarsRef.current = loaded;
+    calendarsLoadedRef.current = isLoaded;
     calendarErrorRef.current = err;
     setCalendars(loaded);
+    setCalendarsLoaded(isLoaded);
     setCalendarError(err);
   }, []);
 
@@ -2456,7 +2567,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     async (showSuccessToast = false): Promise<CalendarInfo[]> => {
       try {
         const loaded = await listCalendars();
-        syncCalendars(loaded, null);
+        syncCalendars(loaded, null, true);
         if (showSuccessToast) {
           await showToast({
             style: Toast.Style.Success,
@@ -2467,7 +2578,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const isTimeout = err instanceof EventKitError && err.code === "PERMISSION_TIMEOUT";
-        syncCalendars(calendarsRef.current, msg);
+        syncCalendars(calendarsRef.current, msg, true);
         await showFailureToast(err, {
           title: isTimeout ? "Calendar permission timed out" : "Calendar access needed",
         });
@@ -2476,6 +2587,18 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     },
     [syncCalendars],
   );
+
+  const handleResetForNewEvent = useCallback(() => {
+    parseRequestIdRef.current += 1;
+    activeAbortRef.current?.abort();
+    void activeToastRef.current?.hide();
+    activeToastRef.current = null;
+    saveLockRef.current = { inFlight: false, committed: false };
+    setRootDraft(null);
+    setPromptText("");
+    setRootMode("prompt");
+    setIsLoading(false);
+  }, []);
 
   const parseAndOpenPreview = useCallback(
     async (textToParse: string, availableCalendars?: CalendarInfo[], renderAsRoot = false) => {
@@ -2489,18 +2612,41 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         return;
       }
 
+      // Reset workflow save lock when starting a new parse so follow-up events can be saved.
+      saveLockRef.current = { inFlight: false, committed: false };
+      setPromptText(cleaned);
+
+      if (!renderAsRoot) {
+        const cals = availableCalendars ?? calendarsRef.current;
+        push(
+          <ParseAndConfirmRoute
+            promptText={cleaned}
+            calendars={cals}
+            calendarsLoaded={calendarsLoadedRef.current}
+            calendarError={calendarErrorRef.current}
+            prefs={prefs}
+            modelLabel={modelLabel}
+            saveLockRef={saveLockRef}
+            onCalendarsReloaded={syncCalendars}
+            onPromptUpdated={setPromptText}
+            onResetForNewEvent={handleResetForNewEvent}
+          />,
+        );
+        return;
+      }
+
       activeAbortRef.current?.abort();
       const controller = new AbortController();
       activeAbortRef.current = controller;
       const reqId = ++parseRequestIdRef.current;
 
-      setPromptText(cleaned);
       setIsLoading(true);
       const toast = await showToast({
         style: Toast.Style.Animated,
         title: "Parsing event…",
         message: modelLabel,
       });
+      activeToastRef.current = toast;
 
       try {
         const cals = availableCalendars ?? calendarsRef.current;
@@ -2511,27 +2657,18 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         }
 
         const draft = await buildDraftFromParsed(parsed, cleaned, cals);
+        // Re-check cancellation after async default-calendar lookup before committing/navigating (P2 #17).
+        if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
+          return;
+        }
+
         toast.style = Toast.Style.Success;
         toast.title = "Ready to confirm";
-        toast.message = "↵ Save · ⌥Arrows Adjust · ⌘E Edit";
+        toast.message = formatParseReadyToastMessage(draft);
+        activeToastRef.current = null;
 
-        if (renderAsRoot) {
-          setRootDraft(draft);
-          setRootMode("confirm");
-        } else {
-          push(
-            <ConfirmEventView
-              initialDraft={draft}
-              calendars={cals}
-              calendarError={calendarErrorRef.current}
-              prefs={prefs}
-              modelLabel={modelLabel}
-              isRoot={false}
-              onCalendarsReloaded={syncCalendars}
-              onPromptUpdated={setPromptText}
-            />,
-          );
-        }
+        setRootDraft(draft);
+        setRootMode("confirm");
       } catch (err) {
         if (reqId !== parseRequestIdRef.current || controller.signal.aborted) {
           return;
@@ -2541,6 +2678,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         toast.style = Toast.Style.Failure;
         toast.title = "Failed to parse event";
         toast.message = message;
+        activeToastRef.current = null;
         if (message.toLowerCase().includes("api key")) {
           toast.primaryAction = {
             title: "Open Preferences",
@@ -2554,19 +2692,32 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         }
       }
     },
-    [modelLabel, prefs, push, syncCalendars],
+    [handleResetForNewEvent, modelLabel, prefs, push, syncCalendars],
   );
 
+  const reloadCalendarsRef = useRef(reloadCalendars);
+  reloadCalendarsRef.current = reloadCalendars;
+  const parseAndOpenPreviewRef = useRef(parseAndOpenPreview);
+  parseAndOpenPreviewRef.current = parseAndOpenPreview;
+
   useEffect(() => {
-    if (didBootstrapRef.current) return;
-    didBootstrapRef.current = true;
+    // Single mount/unmount bootstrap effect so React StrictMode double-invocation cleanly cancels
+    // pass 1 and restarts pass 2 instead of leaving rootMode stuck in "loading".
+    let cancelled = false;
+    const bootstrapController = new AbortController();
+    activeAbortRef.current = bootstrapController;
+    const bootstrapReqId = ++parseRequestIdRef.current;
+
+    const isCancelled = () =>
+      cancelled || bootstrapReqId !== parseRequestIdRef.current || bootstrapController.signal.aborted;
 
     async function bootstrap() {
       setIsLoading(true);
-      const loadedCalendars = await reloadCalendars(false);
+      const loadedCalendars = await reloadCalendarsRef.current(false);
+      if (isCancelled()) return;
 
       if (initialPrompt?.trim()) {
-        await parseAndOpenPreview(initialPrompt.trim(), loadedCalendars, true);
+        await parseAndOpenPreviewRef.current(initialPrompt.trim(), loadedCalendars, true);
         return;
       }
 
@@ -2577,9 +2728,10 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         } catch {
           // Selection read failed or nothing selected
         }
+        if (isCancelled()) return;
 
         if (selectedText) {
-          await parseAndOpenPreview(selectedText, loadedCalendars, true);
+          await parseAndOpenPreviewRef.current(selectedText, loadedCalendars, true);
           return;
         }
 
@@ -2590,6 +2742,7 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
         } catch {
           // Clipboard empty or unreadable
         }
+        if (isCancelled()) return;
 
         if (clipText) {
           setPromptText(clipText);
@@ -2610,7 +2763,15 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
     }
 
     void bootstrap();
-  }, [autoGrabSelection, initialPrompt, parseAndOpenPreview, reloadCalendars]);
+
+    return () => {
+      cancelled = true;
+      parseRequestIdRef.current += 1;
+      activeAbortRef.current?.abort();
+      void activeToastRef.current?.hide();
+      activeToastRef.current = null;
+    };
+  }, [autoGrabSelection, initialPrompt]);
 
   const handleLoadClipboard = async () => {
     const clip = ((await Clipboard.readText()) ?? "").trim();
@@ -2639,40 +2800,35 @@ export function EventWorkflow({ initialPrompt, autoGrabSelection = false }: Even
       <ConfirmEventView
         initialDraft={rootDraft}
         calendars={calendars}
+        calendarsLoaded={calendarsLoaded}
         calendarError={calendarError}
         prefs={prefs}
         modelLabel={modelLabel}
         isRoot={true}
+        saveLockRef={saveLockRef}
         onCalendarsReloaded={syncCalendars}
         onPromptUpdated={setPromptText}
+        onAddAnother={handleResetForNewEvent}
       />
     );
   }
 
   if (rootMode === "loading") {
     return (
-      <Detail
-        isLoading={true}
-        markdown={`### Parsing event…\n\n> ${promptText || "Reading selected text…"}\n\n*Model: ${modelLabel}*`}
-        actions={
-          <ActionPanel>
-            <Action
-              title="Edit Prompt"
-              icon={Icon.Pencil}
-              shortcut={{ modifiers: ["cmd"], key: "r" }}
-              onAction={() => {
-                activeAbortRef.current?.abort();
-                setRootMode("prompt");
-              }}
-            />
-            <Action
-              title="Open Extension Preferences"
-              icon={Icon.Gear}
-              shortcut={{ modifiers: ["cmd", "shift"], key: "," }}
-              onAction={openExtensionPreferences}
-            />
-          </ActionPanel>
-        }
+      <ParsingEventView
+        promptText={promptText}
+        modelLabel={modelLabel}
+        mode={autoGrabSelection && !promptText.trim() ? "selection" : "parse"}
+        isRoot={true}
+        cancelTitle="Edit Prompt"
+        onCancel={() => {
+          parseRequestIdRef.current += 1;
+          activeAbortRef.current?.abort();
+          void activeToastRef.current?.hide();
+          activeToastRef.current = null;
+          setRootMode("prompt");
+          setIsLoading(false);
+        }}
       />
     );
   }

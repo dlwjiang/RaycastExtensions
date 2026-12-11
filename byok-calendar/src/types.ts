@@ -30,6 +30,8 @@ export interface ParsedEvent {
   alternateDates?: string[];
 }
 
+export type EventAvailability = "busy" | "free" | "tentative" | "unavailable" | "notSupported";
+
 export interface ExistingCalendarEvent {
   id: string;
   title: string;
@@ -38,6 +40,18 @@ export interface ExistingCalendarEvent {
   isAllDay: boolean;
   calendarTitle: string;
   calendarColor: string;
+  availability?: EventAvailability;
+}
+
+export interface ScheduleFetchResult {
+  events: ExistingCalendarEvent[];
+  windowStart: string;
+  windowEnd: string;
+  effectiveWindowEnd: string;
+  truncated: boolean;
+  windowClamped: boolean;
+  focusCovered: boolean;
+  totalMatched: number;
 }
 
 export interface CreateEventPayload {

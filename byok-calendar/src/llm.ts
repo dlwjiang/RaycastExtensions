@@ -1,4 +1,10 @@
-import { formatLocalDateOnly, formatLocalISO, getLocalTimezoneOffset, parseStrictDateInput } from "./date-utils";
+import {
+  formatLocalDateOnly,
+  formatLocalISO,
+  getLocalTimezoneOffset,
+  parseStrictDateOnly,
+  parseStrictLocalOrOffsetDate,
+} from "./date-utils";
 import { CalendarInfo, LLMProvider, ParsedEvent } from "./types";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
@@ -103,15 +109,13 @@ export function buildSystemPrompt(now: Date, defaultDurationMinutes: number, cal
     "Output JSON schema:",
     "{",
     '  "title": string,               // concise event title (strip time/date/reminder filler)',
-    '  "startDate": string,           // ISO-8601 with local timezone offset (e.g. "2026-12-17T19:00:00' +
-      offset +
-      '") OR "YYYY-MM-DD" if isAllDay is true',
-    '  "endDate": string | null,      // ISO-8601 with local timezone offset OR inclusive "YYYY-MM-DD" if isAllDay is true (or null if omitted)',
+    '  "startDate": string,           // Local wall-clock ISO-8601 WITHOUT offset (e.g. "2026-12-17T19:00:00") for local events, OR with explicit offset for the event date when converting from a foreign timezone, OR "YYYY-MM-DD" if isAllDay is true',
+    '  "endDate": string | null,      // Same format as startDate (inclusive "YYYY-MM-DD" if isAllDay is true), or null if omitted',
     '  "isAllDay": boolean,           // true if no specific time of day is given or event is explicitly all-day/multi-day',
     '  "location": string,            // venue, address, Zoom/Meet room, or "" if none',
     '  "notes": string,               // extra details, agenda, attendees, or "" if none',
     '  "url": string,                 // meeting link or URL if present, otherwise ""',
-    '  "alertMinutes": number | null, // minutes before event if user asks for a reminder/alert (e.g. 15, 30, 60, 1440), else null',
+    '  "alertMinutes": number | "none" | null, // minutes before event if user asks for a reminder/alert (e.g. 15, 30, 60, 1440), "none" if user explicitly asks for NO reminder/alert, else null',
     '  "suggestedCalendar": string | null, // exact "Title (Source)" from available calendars ONLY if the prompt strongly indicates it (e.g. "work", "personal"), else null',
     '  "sourceTimezone": string | null, // ONLY if the user specified a timezone different from local (e.g. "PST", "EST", "JST", "UTC"), else null',
     '  "sourceTimeSummary": string | null, // ONLY when sourceTimezone is non-null: concise remote time label (e.g. "Mon, Dec 14 · 9:00 AM PST"), else null',
@@ -119,15 +123,18 @@ export function buildSystemPrompt(now: Date, defaultDurationMinutes: number, cal
     "}",
     "",
     "Rules:",
-    "1. Resolve relative dates accurately from the reference timestamp above ('tomorrow', 'this Friday', 'next Thursday', 'in 2 hours', 'in 3 weeks').",
-    "2. If a user mentions a specific timezone (e.g. '3pm EST' or '10am PST'), convert startDate and endDate accurately into the user's local timezone offset (" +
+    "1. Resolve relative dates accurately from the reference timestamp above ('tomorrow', 'this Friday', 'next Thursday', 'in 2 hours', 'in 3 weeks'). For local events (no foreign timezone mentioned), prefer offsetless local wall time (YYYY-MM-DDTHH:mm:ss) so future dates across Daylight Saving Time transitions keep the exact requested clock time in " +
+      timeZone +
+      " instead of copying today's UTC" +
       offset +
-      "), populate sourceTimezone and sourceTimeSummary, and mention the original timezone in notes.",
+      " offset.",
+    "2. If a user mentions a specific foreign timezone (e.g. '3pm EST' or '10am PST'), convert startDate and endDate accurately using the UTC offset in effect on the event date (or Z / explicit source offset), populate sourceTimezone and sourceTimeSummary, and mention the original timezone in notes.",
     "3. If a time is ambiguous like 'dinner at 7', infer PM (19:00). If 'breakfast at 8', infer AM (08:00).",
     "4. If no date is mentioned and the specified time has already passed today, schedule for tomorrow; otherwise today.",
     "5. For all-day events, use YYYY-MM-DD for both startDate and endDate (inclusive: a single-day event on Dec 17 has startDate='2026-12-17' and endDate='2026-12-17').",
     "6. Never invent a URL or location that wasn't in the input.",
     "7. For ambiguous relative weekday phrases like 'next Friday', choose the most natural interpretation for startDate and list the other common interpretation(s) in alternateDates as YYYY-MM-DD.",
+    "8. If the user explicitly says 'no reminder', 'no alert', or 'without notifications', set alertMinutes to \"none\" (distinct from null when reminders are not mentioned).",
   ].join("\n");
 }
 
@@ -163,6 +170,7 @@ export function normalizeParsedEvent(
   raw: Record<string, unknown>,
   defaultDurationMinutes: number,
   defaultAlertMinutes: number | null,
+  now: Date = new Date(),
 ): ParsedEvent {
   if (typeof raw.title !== "string" || raw.title.trim().length === 0) {
     throw new Error("Model response is missing a valid event title.");
@@ -174,10 +182,17 @@ export function normalizeParsedEvent(
   }
   const isAllDay = raw.isAllDay;
 
+  const sourceTimezone =
+    typeof raw.sourceTimezone === "string" && raw.sourceTimezone.trim().length > 0 ? raw.sourceTimezone.trim() : null;
+  const sourceTimeSummary =
+    sourceTimezone && typeof raw.sourceTimeSummary === "string" && raw.sourceTimeSummary.trim().length > 0
+      ? raw.sourceTimeSummary.trim()
+      : null;
+
   if (typeof raw.startDate !== "string" || raw.startDate.trim().length === 0) {
     throw new Error("Model response is missing a valid startDate.");
   }
-  const parsedStart = parseStrictDateInput(raw.startDate, isAllDay);
+  const parsedStart = parseStrictLocalOrOffsetDate(raw.startDate, isAllDay, Boolean(sourceTimezone), now);
   if (!parsedStart) {
     throw new Error(`Model returned an invalid startDate: "${raw.startDate}".`);
   }
@@ -189,7 +204,7 @@ export function normalizeParsedEvent(
   }
 
   if (hasExplicitEnd) {
-    const strictEnd = parseStrictDateInput(raw.endDate as string, isAllDay);
+    const strictEnd = parseStrictLocalOrOffsetDate(raw.endDate as string, isAllDay, Boolean(sourceTimezone), now);
     if (!strictEnd) {
       throw new Error(`Model returned an invalid endDate: "${raw.endDate as string}".`);
     }
@@ -207,7 +222,16 @@ export function normalizeParsedEvent(
   }
 
   let alertMinutes: number | null = defaultAlertMinutes;
-  if (raw.alertMinutes !== undefined && raw.alertMinutes !== null) {
+  if (raw.disableAlert === true || raw.alertMinutes === false || raw.alertMinutes === -1) {
+    alertMinutes = null;
+  } else if (typeof raw.alertMinutes === "string") {
+    const lowerAlert = raw.alertMinutes.trim().toLowerCase();
+    if (lowerAlert === "none" || lowerAlert === "off" || lowerAlert === "false") {
+      alertMinutes = null;
+    } else {
+      throw new Error(`Model returned an invalid alertMinutes value: ${String(raw.alertMinutes)}.`);
+    }
+  } else if (raw.alertMinutes !== undefined && raw.alertMinutes !== null) {
     if (typeof raw.alertMinutes === "number" && Number.isFinite(raw.alertMinutes) && raw.alertMinutes >= 0) {
       alertMinutes = Math.round(raw.alertMinutes);
     } else {
@@ -223,19 +247,12 @@ export function normalizeParsedEvent(
       ? raw.suggestedCalendar.trim()
       : null;
 
-  const sourceTimezone =
-    typeof raw.sourceTimezone === "string" && raw.sourceTimezone.trim().length > 0 ? raw.sourceTimezone.trim() : null;
-  const sourceTimeSummary =
-    sourceTimezone && typeof raw.sourceTimeSummary === "string" && raw.sourceTimeSummary.trim().length > 0
-      ? raw.sourceTimeSummary.trim()
-      : null;
-
   const startDayKey = formatLocalDateOnly(parsedStart);
   const alternateDates: string[] = [];
   if (Array.isArray(raw.alternateDates)) {
     for (const item of raw.alternateDates) {
       if (typeof item !== "string") continue;
-      const strict = parseStrictDateInput(item.trim(), true);
+      const strict = parseStrictDateOnly(item.trim());
       if (!strict) continue;
       const key = formatLocalDateOnly(strict);
       if (key !== startDayKey && !alternateDates.includes(key)) {
@@ -627,5 +644,5 @@ export async function parseNaturalLanguageEvent(
   }
 
   const jsonObj = extractJSONObject(rawResponse);
-  return normalizeParsedEvent(jsonObj, defaultDuration, defaultAlert);
+  return normalizeParsedEvent(jsonObj, defaultDuration, defaultAlert, now);
 }
