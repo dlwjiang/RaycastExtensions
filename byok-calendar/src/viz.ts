@@ -1134,7 +1134,7 @@ function layoutDayExistingEvents(params: {
 
     const y1 = Math.max(startY, yAtHr(proj.sHr));
     const rawH = Math.min(startY + usableH, yAtHr(proj.eHr)) - y1;
-    const h = Math.max(19, Math.min(startY + usableH - y1, rawH));
+    const h = Math.max(16, Math.min(startY + usableH - y1, rawH));
     const key = getExistingEventKey(ev);
     const isSplit = splitKeys.has(key);
     items.push({
@@ -1154,20 +1154,25 @@ function layoutDayExistingEvents(params: {
 
   items.sort((a, b) => a.y1 - b.y1 || b.h - a.h);
 
-  // Prevent minimum-height clamping on short events (e.g. 30m) from colliding with strictly later cards.
+  // Prevent minimum-height clamping on short events (e.g. 15m/30m back-to-back) from colliding with later cards.
   const visualStartMs = visualStart.getTime();
   for (const item of items) {
     let maxBottom = item.y2;
-    if (!item.isSplit && item.e.getTime() <= visualStartMs && yNew1 > item.y1 + 14) {
-      maxBottom = Math.min(maxBottom, yNew1 - 2);
+    if (!item.isSplit && item.e.getTime() <= visualStartMs) {
+      maxBottom = Math.min(maxBottom, yNew1 - 1.5);
     }
     for (const other of items) {
       if (other === item) continue;
-      if (item.e.getTime() <= other.s.getTime() && other.y1 > item.y1 + 14) {
-        maxBottom = Math.min(maxBottom, other.y1 - 2);
+      if (item.e.getTime() <= other.s.getTime()) {
+        maxBottom = Math.min(maxBottom, other.y1 - 1.5);
       }
     }
-    item.h = Math.max(14, maxBottom - item.y1);
+    const desiredH = Math.max(11.5, maxBottom - item.y1);
+    item.h = desiredH;
+    // If an ultra-short (<25m) back-to-back card still overflows into yNew1 even at 11.5px, nudge it upward slightly.
+    if (!item.isSplit && item.e.getTime() <= visualStartMs && item.y1 + item.h > yNew1 - 1) {
+      item.y1 = Math.max(startY, yNew1 - 1.5 - item.h);
+    }
     item.y2 = item.y1 + item.h;
   }
 
@@ -1255,6 +1260,58 @@ function layoutDayExistingEvents(params: {
   return items;
 }
 
+function renderDayCardLabel(params: {
+  x: number;
+  y1: number;
+  w: number;
+  h: number;
+  title: string;
+  timeText: string;
+  twoLineSub: string;
+  dotColor: string;
+  titleColor: string;
+  subColor: string;
+  titleWeight: number;
+  timeWeight?: number;
+}): string {
+  const { x, y1, w, h, title, timeText, twoLineSub, dotColor, titleColor, subColor, titleWeight, timeWeight } = params;
+  const twAttr = timeWeight ? ` font-weight="${timeWeight}"` : "";
+  if (h >= 40) {
+    const budget = Math.max(10, Math.floor((w - 34) / 7.6));
+    return `
+      <circle cx="${(x + 14).toFixed(1)}" cy="${(y1 + 14).toFixed(1)}" r="3.5" fill="${dotColor}"/>
+      <text x="${(x + 24).toFixed(1)}" y="${(y1 + 18).toFixed(1)}" fill="${titleColor}" font-size="11.5" font-weight="${titleWeight}">${escapeXml(truncateVisual(title, budget))}</text>
+      <text x="${(x + 14).toFixed(1)}" y="${(y1 + 32).toFixed(1)}" fill="${subColor}" font-size="10"${twAttr}>${escapeXml(twoLineSub)}</text>
+    `;
+  }
+  if (h < 14) {
+    const budget = Math.max(6, Math.floor((w - 28) / 5.9 - timeText.length * 0.9));
+    return `
+      <circle cx="${(x + 10).toFixed(1)}" cy="${(y1 + h / 2).toFixed(1)}" r="2.2" fill="${dotColor}"/>
+      <text x="${(x + 17).toFixed(1)}" y="${(y1 + h / 2 + 2.9).toFixed(1)}" fill="${titleColor}" font-size="8.8" font-weight="${titleWeight}">${escapeXml(truncateVisual(title, budget))}</text>
+      <text x="${(x + w - 7).toFixed(1)}" y="${(y1 + h / 2 + 2.7).toFixed(1)}" text-anchor="end" fill="${subColor}" font-size="8.2"${twAttr}>${escapeXml(timeText)}</text>
+    `;
+  }
+  if (h < 21) {
+    const budget = Math.max(6, Math.floor((w - 32) / 6.4 - timeText.length * 0.9));
+    return `
+      <circle cx="${(x + 11).toFixed(1)}" cy="${(y1 + h / 2).toFixed(1)}" r="2.6" fill="${dotColor}"/>
+      <text x="${(x + 19).toFixed(1)}" y="${(y1 + h / 2 + 3.2).toFixed(1)}" fill="${titleColor}" font-size="9.8" font-weight="${titleWeight}">${escapeXml(truncateVisual(title, budget))}</text>
+      <text x="${(x + w - 8).toFixed(1)}" y="${(y1 + h / 2 + 3).toFixed(1)}" text-anchor="end" fill="${subColor}" font-size="8.8"${twAttr}>${escapeXml(timeText)}</text>
+    `;
+  }
+  const budget = Math.max(8, Math.floor((w - 34) / 7.2 - timeText.length * 0.9));
+  return `
+    <circle cx="${(x + 13).toFixed(1)}" cy="${(y1 + h / 2).toFixed(1)}" r="3.5" fill="${dotColor}"/>
+    <text x="${(x + 23).toFixed(1)}" y="${(y1 + h / 2 + 4).toFixed(1)}" fill="${titleColor}" font-size="11.2" font-weight="${titleWeight}">${escapeXml(truncateVisual(title, budget))}</text>
+    <text x="${(x + w - 10).toFixed(1)}" y="${(y1 + h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${subColor}" font-size="9.8"${twAttr}>${escapeXml(timeText)}</text>
+  `;
+}
+
+function dayCardRadius(h: number): number {
+  return h < 14 ? 4 : h < 21 ? 5.5 : 8;
+}
+
 function renderDayTimelineSvg(
   input: VizInput,
   p: Palette,
@@ -1327,8 +1384,7 @@ function renderDayTimelineSvg(
   const newW = laneW + (halfW - laneW) * splitT;
   const newX = laneX + (laneW - newW);
   const yNew1 = Math.max(startY, yAtDate(visualStart));
-  const newH = Math.max(26, Math.min(startY + usableH - yNew1, yAtDate(visualEnd) - yNew1));
-  const yNew2 = yNew1 + newH;
+  let newH = Math.max(18, Math.min(startY + usableH - yNew1, yAtDate(visualEnd) - yNew1));
 
   const splitKeys = new Set<string>(
     tr ? tr.splitEventKeys : conflicts.overlappingTimed.map((c) => getExistingEventKey(c.event)),
@@ -1353,6 +1409,15 @@ function renderDayTimelineSvg(
     yNew1,
   });
 
+  // Also cap a short new event (e.g. 30m) so it never collides with a back-to-back later existing event.
+  const visualEndMs = visualEnd.getTime();
+  for (const item of dayExisting) {
+    if (!item.isSplit && item.s.getTime() >= visualEndMs && item.y1 > yNew1) {
+      newH = Math.max(11.5, Math.min(newH, item.y1 - yNew1 - 1.5));
+    }
+  }
+  const yNew2 = yNew1 + newH;
+
   let clipDefs = "";
   const newCardOverlaps: Array<{ top: number; bot: number }> = [];
   let existingSvg = "";
@@ -1360,12 +1425,7 @@ function renderDayTimelineSvg(
 
   dayExisting.forEach((item) => {
     const exTime = item.timeLabel;
-    const isTiny = item.h < 22;
-    const charW = isTiny ? 6.4 : 7.2;
-    const unitsForWidth = Math.max(10, Math.floor((item.w - 32) / charW));
-    const exCompactBudget = Math.max(6, Math.floor(unitsForWidth - exTime.length * 0.9));
-    const exTwoLineBudget = Math.max(10, Math.floor((item.w - 34) / 7.6));
-    const cardRx = isTiny ? 5.5 : 8;
+    const cardRx = dayCardRadius(item.h);
 
     const ovTop = Math.max(item.y1, yNew1);
     const ovBot = Math.min(item.y2, yNew2);
@@ -1384,31 +1444,26 @@ function renderDayTimelineSvg(
       <rect x="${item.x.toFixed(1)}" y="${item.y1.toFixed(1)}" width="${item.w.toFixed(1)}" height="${item.h.toFixed(1)}" rx="${cardRx}" fill="${p.ghostBg}"/>
       ${hatchRect}
       <rect x="${item.x.toFixed(1)}" y="${item.y1.toFixed(1)}" width="${item.w.toFixed(1)}" height="${item.h.toFixed(1)}" rx="${cardRx}" fill="none" stroke="${p.ghostBorder}" stroke-width="1.2"/>
-      ${
-        item.h >= 40
-          ? `
-        <circle cx="${(item.x + 14).toFixed(1)}" cy="${(item.y1 + 14).toFixed(1)}" r="3.5" fill="${p.text3}"/>
-        <text x="${(item.x + 24).toFixed(1)}" y="${(item.y1 + 18).toFixed(1)}" fill="${p.text2}" font-size="11.5" font-weight="600">${escapeXml(truncateVisual(item.ev.title, exTwoLineBudget))}</text>
-        <text x="${(item.x + 14).toFixed(1)}" y="${(item.y1 + 32).toFixed(1)}" fill="${p.text3}" font-size="10">${escapeXml(subtitleText)}</text>
-      `
-          : isTiny
-            ? `
-        <circle cx="${(item.x + 11).toFixed(1)}" cy="${(item.y1 + item.h / 2).toFixed(1)}" r="2.7" fill="${p.text3}"/>
-        <text x="${(item.x + 19).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3.2).toFixed(1)}" fill="${p.text2}" font-size="9.8" font-weight="600">${escapeXml(truncateVisual(item.ev.title, exCompactBudget))}</text>
-        <text x="${(item.x + item.w - 8).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="8.8">${escapeXml(exTime)}</text>
-      `
-            : `
-        <circle cx="${(item.x + 13).toFixed(1)}" cy="${(item.y1 + item.h / 2).toFixed(1)}" r="3.5" fill="${p.text3}"/>
-        <text x="${(item.x + 23).toFixed(1)}" y="${(item.y1 + item.h / 2 + 4).toFixed(1)}" fill="${p.text2}" font-size="11.2" font-weight="600">${escapeXml(truncateVisual(item.ev.title, exCompactBudget))}</text>
-        <text x="${(item.x + item.w - 10).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="9.8">${escapeXml(exTime)}</text>
-      `
-      }
+      ${renderDayCardLabel({
+        x: item.x,
+        y1: item.y1,
+        w: item.w,
+        h: item.h,
+        title: item.ev.title,
+        timeText: exTime,
+        twoLineSub: subtitleText,
+        dotColor: p.text3,
+        titleColor: p.text2,
+        subColor: p.text3,
+        titleWeight: 600,
+      })}
     `;
   });
 
+  const newRx = dayCardRadius(newH);
   let newHatchRects = "";
   if (newCardOverlaps.length > 0 && hatchOpacity > 0.01) {
-    clipDefs += `<clipPath id="cf-clip-new"><rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="8"/></clipPath>`;
+    clipDefs += `<clipPath id="cf-clip-new"><rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="${newRx}"/></clipPath>`;
     newHatchRects = newCardOverlaps
       .map(
         (ov) =>
@@ -1422,28 +1477,26 @@ function renderDayTimelineSvg(
   const newTime = `${formatCompactTime(input.startDate)}–${formatCompactTime(input.endDate)}`;
   const durLabel = formatDurationLabel(input.startDate, input.endDate, false);
   const newTimeCompact = newW >= 360 ? `${newTime} · ${durLabel}` : newTime;
-  const newUnitsForWidth = Math.max(10, Math.floor((newW - 34) / 7.2));
-  const newCompactBudget = Math.max(8, Math.floor(newUnitsForWidth - newTimeCompact.length * 0.9));
-  const newTwoLineBudget = Math.max(12, Math.floor((newW - 34) / 7.6));
   const newTwoLineSub = colorT >= 0.4 ? `${newTime} · New` : `${newTime} · ${durLabel}`;
 
   const newEv = `
-    <rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="8" fill="${accentSoft}"/>
+    <rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="${newRx}" fill="${accentSoft}"/>
     ${newHatchRects}
-    <rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="8" fill="none" stroke="${accentBorder}" stroke-width="1.5"/>
-    ${
-      newH >= 40
-        ? `
-      <circle cx="${(newX + 14).toFixed(1)}" cy="${(yNew1 + 14).toFixed(1)}" r="3.5" fill="${accent}"/>
-      <text x="${(newX + 24).toFixed(1)}" y="${(yNew1 + 18).toFixed(1)}" fill="${p.text}" font-size="11.5" font-weight="650">${escapeXml(truncateVisual(input.title, newTwoLineBudget))}</text>
-      <text x="${(newX + 14).toFixed(1)}" y="${(yNew1 + 32).toFixed(1)}" fill="${accent}" font-size="10" font-weight="550">${newTwoLineSub}</text>
-    `
-        : `
-      <circle cx="${(newX + 13).toFixed(1)}" cy="${(yNew1 + newH / 2).toFixed(1)}" r="3.5" fill="${accent}"/>
-      <text x="${(newX + 23).toFixed(1)}" y="${(yNew1 + newH / 2 + 4).toFixed(1)}" fill="${p.text}" font-size="11.2" font-weight="650">${escapeXml(truncateVisual(input.title, newCompactBudget))}</text>
-      <text x="${(newX + newW - 10).toFixed(1)}" y="${(yNew1 + newH / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${accent}" font-size="9.8" font-weight="600">${newTimeCompact}</text>
-    `
-    }
+    <rect x="${newX.toFixed(1)}" y="${yNew1.toFixed(1)}" width="${newW.toFixed(1)}" height="${newH.toFixed(1)}" rx="${newRx}" fill="none" stroke="${accentBorder}" stroke-width="1.5"/>
+    ${renderDayCardLabel({
+      x: newX,
+      y1: yNew1,
+      w: newW,
+      h: newH,
+      title: input.title,
+      timeText: newTimeCompact,
+      twoLineSub: newTwoLineSub,
+      dotColor: accent,
+      titleColor: p.text,
+      subColor: accent,
+      titleWeight: 650,
+      timeWeight: 600,
+    })}
   `;
 
   let nowLine = "";
@@ -3193,31 +3246,22 @@ function renderMonthDayZoomSvg(
     });
     for (const item of zoomExisting) {
       const exTime = item.timeLabel;
-      const isTiny = item.h < 22;
-      const charW = isTiny ? 6.4 : 7.2;
-      const budget = Math.max(6, Math.floor((item.w - 32) / charW - exTime.length * 0.9));
-      const cardRx = isTiny ? 5.5 : 8;
+      const cardRx = dayCardRadius(item.h);
       existingSvg += `
         <rect x="${item.x.toFixed(1)}" y="${item.y1.toFixed(1)}" width="${item.w.toFixed(1)}" height="${item.h.toFixed(1)}" rx="${cardRx}" fill="${p.ghostBg}" stroke="${p.ghostBorder}" stroke-width="1.2"/>
-        ${
-          item.h >= 40
-            ? `
-          <circle cx="${(item.x + 14).toFixed(1)}" cy="${(item.y1 + 14).toFixed(1)}" r="3.5" fill="${p.text3}"/>
-          <text x="${(item.x + 24).toFixed(1)}" y="${(item.y1 + 18).toFixed(1)}" fill="${p.text2}" font-size="11.5" font-weight="600">${escapeXml(truncateVisual(item.ev.title, Math.max(10, Math.floor((item.w - 34) / 7.6))))}</text>
-          <text x="${(item.x + 14).toFixed(1)}" y="${(item.y1 + 32).toFixed(1)}" fill="${p.text3}" font-size="10">${escapeXml(item.isSplit ? `Existing · ${exTime}` : exTime)}</text>
-        `
-            : isTiny
-              ? `
-          <circle cx="${(item.x + 11).toFixed(1)}" cy="${(item.y1 + item.h / 2).toFixed(1)}" r="2.7" fill="${p.text3}"/>
-          <text x="${(item.x + 19).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3.2).toFixed(1)}" fill="${p.text2}" font-size="9.8" font-weight="600">${escapeXml(truncateVisual(item.ev.title, budget))}</text>
-          <text x="${(item.x + item.w - 8).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="8.8">${escapeXml(exTime)}</text>
-        `
-              : `
-          <circle cx="${(item.x + 13).toFixed(1)}" cy="${(item.y1 + item.h / 2).toFixed(1)}" r="3.5" fill="${p.text3}"/>
-          <text x="${(item.x + 23).toFixed(1)}" y="${(item.y1 + item.h / 2 + 4).toFixed(1)}" fill="${p.text2}" font-size="11.2" font-weight="600">${escapeXml(truncateVisual(item.ev.title, budget))}</text>
-          <text x="${(item.x + item.w - 10).toFixed(1)}" y="${(item.y1 + item.h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="9.8">${escapeXml(exTime)}</text>
-        `
-        }
+        ${renderDayCardLabel({
+          x: item.x,
+          y1: item.y1,
+          w: item.w,
+          h: item.h,
+          title: item.ev.title,
+          timeText: exTime,
+          twoLineSub: item.isSplit ? `Existing · ${exTime}` : exTime,
+          dotColor: p.text3,
+          titleColor: p.text2,
+          subColor: p.text3,
+          titleWeight: 600,
+        })}
       `;
     }
 

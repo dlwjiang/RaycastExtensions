@@ -1538,4 +1538,37 @@ test("day timeline renders multi-day/overnight timed events and prevents short-e
   assert.ok(zoomViz.svg.includes("CJ Vietnam"));
   assert.ok(zoomViz.svg.includes("Tab Thursdays"));
   assert.ok(!zoomViz.svg.includes("NaN"));
+
+  // Back-to-back 30m existing event (7:00p-7:30p) immediately before 7:30p-8:30p must NOT overlap visually
+  const backToBack = renderEventVisualization({
+    title: "Dinner with Sam",
+    startDate: new Date(2026, 11, 24, 19, 30, 0),
+    endDate: new Date(2026, 11, 24, 20, 30, 0),
+    isAllDay: false,
+    existingEvents: [existing[1]],
+    appearance: "light",
+    now,
+    forceDayView: true,
+  });
+  assert.equal(backToBack.kind, "same-day");
+  const b2bTab = backToBack.svg.match(/<rect x="64\.0" y="148\.0" width="488\.0" height="([\d.]+)"/);
+  assert.ok(b2bTab, "expected full-width Tab Thursdays rect at 7pm");
+  assert.ok(148 + Number(b2bTab[1]) < 161, "7p-7:30p bottom must stay strictly above 7:30p (y=161)");
+
+  // Reverse back-to-back: 30m new event (6:30p-7:00p) immediately before existing 7:00p-7:30p
+  const reverseB2b = renderEventVisualization({
+    title: "Quick Sync",
+    startDate: new Date(2026, 11, 24, 18, 30, 0),
+    endDate: new Date(2026, 11, 24, 19, 0, 0),
+    isAllDay: false,
+    existingEvents: [existing[1]],
+    appearance: "light",
+    now,
+    timeAxis: { startHour: 16, endHour: 24 },
+    forceDayView: true,
+  });
+  assert.equal(reverseB2b.kind, "same-day");
+  const revNew = reverseB2b.svg.match(/<rect x="64\.0" y="135\.0" width="488\.0" height="([\d.]+)"/);
+  assert.ok(revNew, "expected full-width Quick Sync rect at 6:30pm (y=135)");
+  assert.ok(135 + Number(revNew[1]) < 148, "6:30p-7:00p bottom must stay strictly above 7:00p (y=148)");
 });
