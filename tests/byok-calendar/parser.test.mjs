@@ -2464,6 +2464,90 @@ test("DST-safe shifting, spring-forward rejection, copied-offset correction, and
     assert.equal(foldViz.kind, "conflict");
     assert.ok(foldViz.svg.includes("Fold Blocker"), "fall-back fold existing event must render visibly");
     assert.ok(foldViz.svg.includes("Fold Deploy"));
+
+    // Week grid crossing Spring Forward (Sun 2027-03-14 is 23h) must align 9 AM on Sun & Mon to the exact same 9a row
+    const dstWeekViz = renderEventVisualization({
+      title: "Sun Standup",
+      startDate: new Date("2027-03-14T09:00:00-04:00"),
+      endDate: new Date("2027-03-14T10:00:00-04:00"),
+      isAllDay: false,
+      existingEvents: [
+        {
+          id: "sat-9am",
+          title: "Sat9AM",
+          startDate: "2027-03-13T09:00:00-05:00",
+          endDate: "2027-03-13T10:00:00-05:00",
+          isAllDay: false,
+          availability: "busy",
+          calendarTitle: "Work",
+          calendarColor: "#3B82F6",
+        },
+        {
+          id: "mon-9am",
+          title: "Mon9AM",
+          startDate: "2027-03-15T09:00:00-04:00",
+          endDate: "2027-03-15T10:00:00-04:00",
+          isAllDay: false,
+          availability: "busy",
+          calendarTitle: "Work",
+          calendarColor: "#3B82F6",
+        },
+      ],
+      appearance: "dark",
+      now: new Date("2027-03-12T10:00:00-05:00"),
+      timeAxis: { startHour: 6, endHour: 14 },
+    });
+    assert.equal(dstWeekViz.kind, "week-timed");
+    const row9aMatch = dstWeekViz.svg.match(/<text x="28" y="([\d.]+)"[^>]*>9a<\/text>/);
+    assert.ok(row9aMatch, "expected 9a row label on DST week axis");
+    const row9aY = Number(row9aMatch[1]) - 4;
+    const ghostRects = [...dstWeekViz.svg.matchAll(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="[\d.]+" rx="[\d.]+" fill="rgba\(255, 255, 255, 0\.06\)"/g)];
+    assert.equal(ghostRects.length, 2, "expected both Sat and Mon 9 AM ghost rects");
+    for (const m of ghostRects) {
+      assert.ok(
+        Math.abs(Number(m[1]) - (row9aY + 1)) < 0.2,
+        `expected 9 AM ghost at y=${row9aY + 1}, got ${m[1]}`,
+      );
+    }
+    const targetRectMatch = dstWeekViz.svg.match(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="[\d.]+" rx="6" fill="#60a5fa"/);
+    assert.ok(targetRectMatch, "expected target Sun 9 AM rect");
+    assert.ok(
+      Math.abs(Number(targetRectMatch[1]) - row9aY) < 0.2,
+      `expected Sun 9 AM target at y=${row9aY}, got ${targetRectMatch[1]}`,
+    );
+
+    // Week grid crossing Fall Back (Sun 2026-11-01 is 25h) must also align 9 AM on Sun & Mon to the exact same 9a row
+    const fallWeekViz = renderEventVisualization({
+      title: "Mon Review",
+      startDate: new Date("2026-11-02T09:00:00-05:00"),
+      endDate: new Date("2026-11-02T10:00:00-05:00"),
+      isAllDay: false,
+      existingEvents: [
+        {
+          id: "sun-9am",
+          title: "Sun9AM",
+          startDate: "2026-11-01T09:00:00-05:00",
+          endDate: "2026-11-01T10:00:00-05:00",
+          isAllDay: false,
+          availability: "busy",
+          calendarTitle: "Work",
+          calendarColor: "#3B82F6",
+        },
+      ],
+      appearance: "dark",
+      now: new Date("2026-10-31T10:00:00-04:00"),
+      timeAxis: { startHour: 6, endHour: 14 },
+    });
+    assert.equal(fallWeekViz.kind, "week-timed");
+    const fallRow9aMatch = fallWeekViz.svg.match(/<text x="28" y="([\d.]+)"[^>]*>9a<\/text>/);
+    assert.ok(fallRow9aMatch, "expected 9a row label on Fall Back week axis");
+    const fallRow9aY = Number(fallRow9aMatch[1]) - 4;
+    const fallGhostMatch = fallWeekViz.svg.match(/<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="[\d.]+" rx="[\d.]+" fill="rgba\(255, 255, 255, 0\.06\)"/);
+    assert.ok(fallGhostMatch, "expected Sun 9 AM ghost rect on Fall Back day");
+    assert.ok(
+      Math.abs(Number(fallGhostMatch[1]) - (fallRow9aY + 1)) < 0.2,
+      `expected Sun 9 AM ghost on Fall Back day at y=${fallRow9aY + 1}, got ${fallGhostMatch[1]}`,
+    );
   }
 });
 
