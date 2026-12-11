@@ -2548,6 +2548,40 @@ test("DST-safe shifting, spring-forward rejection, copied-offset correction, and
       Math.abs(Number(fallGhostMatch[1]) - (fallRow9aY + 1)) < 0.2,
       `expected Sun 9 AM ghost on Fall Back day at y=${fallRow9aY + 1}, got ${fallGhostMatch[1]}`,
     );
+
+    // Midnight-to-midnight timed event on Spring Forward day (23h) must reach hour 24 (plotBottom), not stop at 11 PM
+    const springMidnightViz = renderEventVisualization({
+      title: "Mon Late Check",
+      startDate: new Date("2027-03-15T20:00:00-04:00"),
+      endDate: new Date("2027-03-15T21:00:00-04:00"),
+      isAllDay: false,
+      existingEvents: [
+        {
+          id: "sun-full-timed",
+          title: "OnCall",
+          startDate: "2027-03-14T00:00:00-05:00",
+          endDate: "2027-03-15T00:00:00-04:00",
+          isAllDay: false,
+          availability: "busy",
+          calendarTitle: "Ops",
+          calendarColor: "#3B82F6",
+        },
+      ],
+      appearance: "dark",
+      now: new Date("2027-03-12T10:00:00-05:00"),
+      timeAxis: { startHour: 16, endHour: 24 },
+    });
+    assert.equal(springMidnightViz.kind, "week-timed");
+    const springGhostMatch = springMidnightViz.svg.match(
+      /<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)" rx="[\d.]+" fill="rgba\(255, 255, 255, 0\.06\)"/,
+    );
+    assert.ok(springGhostMatch, "expected Sun midnight-to-midnight timed ghost rect");
+    const springGhostBottom = Number(springGhostMatch[1]) + Number(springGhostMatch[2]);
+    // gridTop=100, usableH=208 -> plotBottom=308; full 16..24 window ghost must reach y=307 (1px inset) instead of 11 PM (282)
+    assert.ok(
+      springGhostBottom >= 306,
+      `expected Spring Forward midnight-to-midnight ghost to reach midnight (y~307), got bottom=${springGhostBottom}`,
+    );
   }
 });
 
