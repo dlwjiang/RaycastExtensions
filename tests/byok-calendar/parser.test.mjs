@@ -1436,3 +1436,106 @@ test("preferMonthView ratchet keeps near-term dates and conflicts in Month view 
   assert.ok(monthWin.windowStart.startsWith("2026-12-01"));
   assert.ok(monthWin.windowEnd.startsWith("2027-01-01"));
 });
+
+test("day timeline renders multi-day/overnight timed events and prevents short-event visual collisions", () => {
+  const now = new Date(2026, 11, 11, 10, 0, 0);
+  const existing = [
+    {
+      id: "cj-trip",
+      title: "CJ Vietnam",
+      startDate: new Date(2026, 11, 20, 9, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 27, 21, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+    {
+      id: "tab-thu",
+      title: "Tab Thursdays",
+      startDate: new Date(2026, 11, 24, 19, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 24, 19, 30, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  const dec24 = renderEventVisualization({
+    title: "Dinner with Sam",
+    startDate: new Date(2026, 11, 24, 19, 40, 0),
+    endDate: new Date(2026, 11, 24, 20, 40, 0),
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "light",
+    now,
+    forceDayView: true,
+  });
+
+  assert.equal(dec24.kind, "conflict");
+  // Multi-day spanning timed event MUST be visible on the timeline (not invisible!)
+  assert.ok(dec24.svg.includes("CJ Vietnam"));
+  assert.ok(dec24.svg.includes("Dec 20–27"));
+  // Tab Thursdays should be routed to the right column (x="312.0") so it does not overlap CJ Vietnam on the left (x="64.0")
+  assert.ok(dec24.svg.includes("Tab Thursdays"));
+  assert.ok(dec24.svg.includes('x="312.0" y="148.0" width="240.0"'));
+  // Tab Thursdays (7p-7:30p) must not visually overlap Dinner with Sam (7:40p -> y=165.3)
+  const tabRectMatch = dec24.svg.match(/<rect x="312\.0" y="148\.0" width="240\.0" height="([\d.]+)"/);
+  assert.ok(tabRectMatch, "expected Tab Thursdays rect in right column");
+  assert.ok(148 + Number(tabRectMatch[1]) <= 165.3, "Tab Thursdays bottom must stay above Dinner with Sam at 7:40p");
+
+  // Also test an overnight existing event starting on Dec 24 evening and ending Dec 25 early morning
+  const overnightExisting = [
+    {
+      id: "late-party",
+      title: "Eve Party",
+      startDate: new Date(2026, 11, 24, 19, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 25, 1, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+  const overnightConflict = renderEventVisualization({
+    title: "Dinner with Sam",
+    startDate: new Date(2026, 11, 24, 20, 0, 0),
+    endDate: new Date(2026, 11, 24, 21, 0, 0),
+    isAllDay: false,
+    existingEvents: overnightExisting,
+    appearance: "dark",
+    now,
+    forceDayView: true,
+  });
+  assert.equal(overnightConflict.kind, "conflict");
+  assert.ok(overnightConflict.svg.includes("Eve Party"));
+  assert.ok(overnightConflict.svg.includes("7p–cont."));
+
+  // Month -> Day zoom frames also render the multi-day spanning event cleanly
+  const zoomMid = computeMonthDayZoomFrame(
+    "month-to-day",
+    "month",
+    0.75,
+    "2026-12-24",
+    "2026-12-24",
+    new Date(2026, 11, 24, 19, 40, 0),
+    new Date(2026, 11, 24, 20, 40, 0),
+    new Date(2026, 11, 24, 19, 40, 0),
+    new Date(2026, 11, 24, 20, 40, 0),
+    true,
+    ["cj-trip"],
+    "60m Overlap",
+  );
+  const zoomViz = renderEventVisualization({
+    title: "Dinner with Sam",
+    startDate: new Date(2026, 11, 24, 19, 40, 0),
+    endDate: new Date(2026, 11, 24, 20, 40, 0),
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "light",
+    now,
+    forceDayView: true,
+    monthDayZoom: zoomMid,
+  });
+  assert.ok(zoomViz.svg.includes("CJ Vietnam"));
+  assert.ok(zoomViz.svg.includes("Tab Thursdays"));
+  assert.ok(!zoomViz.svg.includes("NaN"));
+});
