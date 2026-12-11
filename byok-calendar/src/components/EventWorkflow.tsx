@@ -32,25 +32,38 @@ import { CalendarInfo, ExistingCalendarEvent, ParsedEvent } from "../types";
 import { DefaultCalendarPicker } from "./DefaultCalendarPicker";
 import {
   computeContextWindow,
+  computeDaySlideFrame,
   computeDayTransitionFrame,
+  computeMonthDayZoomFrame,
+  computeMonthFarMorphFrame,
+  computeMonthSlideFrame,
   computeStableTimeAxis,
   computeWeekDayZoomFrame,
+  computeWeekMonthMorphFrame,
+  computeWeekSlideFrame,
   DayLayoutTransition,
   detectConflicts,
   getExistingEventKey,
+  MonthDayZoomTransition,
+  MonthFarMorphTransition,
+  MonthSlideTransition,
   renderEventVisualization,
   ScheduleStatus,
   TimeAxisWindow,
   WeekDayZoomTransition,
+  WeekMonthMorphTransition,
+  WeekSlideTransition,
 } from "../viz";
 
 function buildProgressSteps(count: number): number[] {
   return Array.from({ length: count }, (_, i) => Number(((i + 1) / count).toFixed(4)));
 }
 
-const DAY_SPLIT_STEPS = buildProgressSteps(14);
-const WEEK_DAY_ZOOM_STEPS = buildProgressSteps(18);
-const VIZ_TRANSITION_FRAME_MS = 24;
+const FAST_SLIDE_STEPS = buildProgressSteps(8);
+const LAYOUT_MORPH_STEPS = buildProgressSteps(14);
+const CAMERA_MORPH_STEPS = buildProgressSteps(18);
+const FAST_SLIDE_FRAME_MS = 20;
+const MORPH_FRAME_MS = 24;
 
 interface EventDraft {
   promptText: string;
@@ -67,6 +80,8 @@ interface EventDraft {
   sourceTimeSummary: string | null;
   alternateDates: string[];
 }
+
+type AnimatableVizKind = "conflict" | "same-day" | "week-timed" | "week-allday" | "month" | "far";
 
 type ActiveVizTransition =
   | {
@@ -94,15 +109,97 @@ type ActiveVizTransition =
       splitEventKeys: string[];
       overlapLabel?: string;
       stepIndex: number;
+    }
+  | {
+      type: "week-month-morph";
+      direction: "week-to-month" | "month-to-week";
+      weekMode: "timed" | "allday";
+      weekDayKey: string;
+      monthDayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      monthSideConflict: boolean;
+      overlapLabel?: string;
+      stepIndex: number;
+    }
+  | {
+      type: "month-day-zoom";
+      direction: "month-to-day" | "day-to-month";
+      monthVariant: "month" | "far";
+      monthDayKey: string;
+      dayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      daySideConflict: boolean;
+      splitEventKeys: string[];
+      overlapLabel?: string;
+      stepIndex: number;
+    }
+  | {
+      type: "month-far-morph";
+      direction: "month-to-far" | "far-to-month";
+      fromDayKey: string;
+      toDayKey: string;
+      stepIndex: number;
+    }
+  | {
+      type: "day-slide";
+      dayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      hasConflict: boolean;
+      splitEventKeys: string[];
+      overlapLabel?: string;
+      pageDir: -1 | 0 | 1;
+      stepIndex: number;
+    }
+  | {
+      type: "week-slide";
+      targetKind: "week-timed" | "week-allday";
+      fromDayKey: string;
+      toDayKey: string;
+      fromStart: Date;
+      fromEnd: Date;
+      toStart: Date;
+      toEnd: Date;
+      stepIndex: number;
+    }
+  | {
+      type: "month-slide";
+      targetKind: "month" | "far";
+      fromDayKey: string;
+      toDayKey: string;
+      stepIndex: number;
     };
 
 function getTransitionSteps(type: ActiveVizTransition["type"]): number[] {
-  return type === "week-day-zoom" ? WEEK_DAY_ZOOM_STEPS : DAY_SPLIT_STEPS;
+  if (type === "week-day-zoom" || type === "week-month-morph" || type === "month-day-zoom") {
+    return CAMERA_MORPH_STEPS;
+  }
+  if (type === "day-split" || type === "month-far-morph") {
+    return LAYOUT_MORPH_STEPS;
+  }
+  return FAST_SLIDE_STEPS;
 }
 
-interface TimedViewSnapshot {
+function getTransitionFrameMs(type: ActiveVizTransition["type"]): number {
+  if (type === "day-slide" || type === "week-slide" || type === "month-slide") {
+    return FAST_SLIDE_FRAME_MS;
+  }
+  return MORPH_FRAME_MS;
+}
+
+interface VizViewSnapshot {
   dayKey: string;
-  kind: "conflict" | "same-day" | "week-timed";
+  kind: AnimatableVizKind;
+  startMs: number;
+  endMs: number;
   visualStart: Date;
   visualEnd: Date;
   splitEventKeys: string[];
@@ -858,12 +955,14 @@ interface ConfirmEventViewProps {
   modelLabel: string;
   isRoot: boolean;
   forceDayView?: boolean;
+  entryFromMonthVariant?: "month" | "far";
   initialSchedule?: {
     windowStart: string;
     windowEnd: string;
     events: ExistingCalendarEvent[];
   };
   onDraftSync?: (draft: EventDraft) => void;
+  onReturnFromDayView?: (snapshot: VizViewSnapshot) => void;
   onCalendarsReloaded?: (calendars: CalendarInfo[], error: string | null) => void;
   onPromptUpdated?: (promptText: string) => void;
 }
@@ -876,8 +975,10 @@ function ConfirmEventView({
   modelLabel,
   isRoot,
   forceDayView = false,
+  entryFromMonthVariant,
   initialSchedule,
   onDraftSync,
+  onReturnFromDayView,
   onCalendarsReloaded,
   onPromptUpdated,
 }: ConfirmEventViewProps) {
@@ -890,8 +991,44 @@ function ConfirmEventView({
   const timeAxisRef = useRef<TimeAxisWindow | null>(
     initialDraft.isAllDay ? null : computeStableTimeAxis(initialDraft.startDate, initialDraft.endDate, null, 8),
   );
-  const prevTimedViewRef = useRef<TimedViewSnapshot | null>(null);
-  const [activeVizTransition, setActiveVizTransition] = useState<ActiveVizTransition | null>(null);
+  const prevVizViewRef = useRef<VizViewSnapshot | null>(null);
+  const latestSnapshotRef = useRef<VizViewSnapshot | null>(null);
+  const onReturnFromDayViewRef = useRef(onReturnFromDayView);
+  onReturnFromDayViewRef.current = onReturnFromDayView;
+  const didSaveRef = useRef<boolean>(false);
+  const [returnEpoch, setReturnEpoch] = useState<number>(0);
+  const [activeVizTransition, setActiveVizTransition] = useState<ActiveVizTransition | null>(() => {
+    if (!forceDayView || !entryFromMonthVariant || initialDraft.isAllDay) return null;
+    const initialDayKey = formatLocalDateOnly(initialDraft.startDate);
+    const initialConflicts = detectConflicts(
+      initialDraft.startDate,
+      initialDraft.endDate,
+      false,
+      initialSchedule?.events ?? [],
+    );
+    const hasInitialConflict = initialConflicts.overlappingTimed.length > 0;
+    const splitEventKeys = initialConflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
+    const overlapLabel = hasInitialConflict
+      ? initialConflicts.overlappingTimed.length === 1
+        ? `${initialConflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+        : `${initialConflicts.overlappingTimed.length} Overlaps`
+      : undefined;
+    return {
+      type: "month-day-zoom",
+      direction: "month-to-day",
+      monthVariant: entryFromMonthVariant,
+      monthDayKey: initialDayKey,
+      dayKey: initialDayKey,
+      fromStart: initialDraft.startDate,
+      fromEnd: initialDraft.endDate,
+      toStart: initialDraft.startDate,
+      toEnd: initialDraft.endDate,
+      daySideConflict: hasInitialConflict,
+      splitEventKeys,
+      overlapLabel,
+      stepIndex: 0,
+    };
+  });
   const isSavingRef = useRef<boolean>(false);
   const isParsingRef = useRef<boolean>(false);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -901,8 +1038,11 @@ function ConfirmEventView({
   useEffect(() => {
     return () => {
       activeAbortRef.current?.abort();
+      if (forceDayView && !isSavingRef.current && !didSaveRef.current && latestSnapshotRef.current) {
+        onReturnFromDayViewRef.current?.(latestSnapshotRef.current);
+      }
     };
-  }, []);
+  }, [forceDayView]);
 
   useEffect(() => {
     if (!didMountDraftSyncRef.current) {
@@ -1000,7 +1140,7 @@ function ConfirmEventView({
       timeAxisRef.current = nextDraft.isAllDay
         ? null
         : computeStableTimeAxis(nextDraft.startDate, nextDraft.endDate, null, 8);
-      prevTimedViewRef.current = null;
+      prevVizViewRef.current = null;
       setActiveVizTransition(null);
       onPromptUpdated?.(nextDraft.promptText);
     },
@@ -1149,58 +1289,89 @@ function ConfirmEventView({
     isSavingRef.current = true;
     setIsBusy(true);
     try {
-      await saveEventDraft(draft, calendars, calendarError, () => {
+      const saved = await saveEventDraft(draft, calendars, calendarError, () => {
         void reloadCalendars(false);
       });
+      if (saved) {
+        didSaveRef.current = true;
+      }
     } finally {
       isSavingRef.current = false;
       setIsBusy(false);
     }
   };
 
-  // Compute smooth visual transitions between:
-  // 1) single-day conflict (2-col) <-> clear (1-col)
-  // 2) 7-day week timeline <-> single-day timeline (e.g. Tomorrow <-> Today)
+  // Compute smooth visual transitions across all calendar scales and intra-view nudges:
+  // 1) Week <-> Month spatial camera morph (timed & all-day, both directions)
+  // 2) Week <-> Single-Day zoom (e.g. Tomorrow <-> Today or Conflict)
+  // 3) Month/Far <-> Single-Day zoom (Enter into Day View, Esc back out, or direct jumps)
+  // 4) Month <-> 12-Month Horizon morph
+  // 5) Single-Day conflict (2-col) <-> clear (1-col) split
+  // 6) Fast intra-view glides (day time/page slide, week slide, month pill/page slide)
   const vizTransitionPlan = useMemo(() => {
-    if (draft.isAllDay) {
-      return {
-        effectiveTransition: null as ActiveVizTransition | null,
-        dayFrame: null as DayLayoutTransition | null,
-        zoomFrame: null as WeekDayZoomTransition | null,
-        snapshot: null as TimedViewSnapshot | null,
-      };
+    const emptyPlan = {
+      effectiveTransition: null as ActiveVizTransition | null,
+      dayFrame: null as DayLayoutTransition | null,
+      weekDayZoomFrame: null as WeekDayZoomTransition | null,
+      weekSlideFrame: null as WeekSlideTransition | null,
+      monthSlideFrame: null as MonthSlideTransition | null,
+      weekMonthMorphFrame: null as WeekMonthMorphTransition | null,
+      monthDayZoomFrame: null as MonthDayZoomTransition | null,
+      monthFarMorphFrame: null as MonthFarMorphTransition | null,
+      snapshot: null as VizViewSnapshot | null,
+    };
+
+    if (returnEpoch < 0) {
+      return emptyPlan;
     }
 
     const now = new Date();
     const dayKey = formatLocalDateOnly(draft.startDate);
     const endDayKey = formatLocalDateOnly(draft.endDate);
-    const todayKey = formatLocalDateOnly(now);
     const deltaDays = diffDaysLocal(now, draft.startDate);
-    const conflicts = detectConflicts(draft.startDate, draft.endDate, false, existingEvents);
-    const hasTimedConflict = conflicts.overlappingTimed.length > 0;
-    const isPlainSingleDayTimed = !draft.sourceTimezone && dayKey === endDayKey && draft.alternateDates.length === 0;
-
+    const spanDays = Math.max(1, diffDaysLocal(draft.startDate, draft.endDate) + 1);
+    const sameMonth =
+      draft.startDate.getFullYear() === draft.endDate.getFullYear() &&
+      draft.startDate.getMonth() === draft.endDate.getMonth();
+    const crossesMidnightTimed = !draft.isAllDay && dayKey !== endDayKey;
+    const hasAlternates = draft.alternateDates.length > 0;
+    const conflicts = detectConflicts(draft.startDate, draft.endDate, draft.isAllDay, existingEvents);
+    const hasTimedConflict = !draft.isAllDay && conflicts.overlappingTimed.length > 0;
     const isNearTerm = deltaDays >= -2 && deltaDays <= 6;
-    let targetKind: "conflict" | "same-day" | "week-timed" | null = null;
-    if (forceDayView) {
+
+    let targetKind: AnimatableVizKind | null = null;
+    if (forceDayView && !draft.isAllDay) {
       targetKind = hasTimedConflict ? "conflict" : "same-day";
     } else if (hasTimedConflict && isNearTerm) {
       targetKind = "conflict";
-    } else if (isPlainSingleDayTimed && dayKey === todayKey) {
+    } else if (draft.sourceTimezone && !draft.isAllDay) {
+      targetKind = null;
+    } else if (crossesMidnightTimed && spanDays <= 2) {
+      targetKind = null;
+    } else if (spanDays > 1 && !sameMonth) {
+      targetKind = null;
+    } else if (spanDays > 1 && sameMonth) {
+      targetKind = null;
+    } else if (hasAlternates && deltaDays >= 0 && deltaDays <= 21) {
+      targetKind = null;
+    } else if (deltaDays === 0 && !draft.isAllDay) {
       targetKind = "same-day";
-    } else if (isPlainSingleDayTimed && isNearTerm) {
+    } else if (isNearTerm && !draft.isAllDay) {
       targetKind = "week-timed";
+    } else if (isNearTerm && draft.isAllDay) {
+      targetKind = "week-allday";
+    } else if (deltaDays > 90 || draft.startDate.getFullYear() > now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0)) {
+      targetKind = "far";
+    } else {
+      targetKind = "month";
     }
 
     if (!targetKind) {
-      return {
-        effectiveTransition: null as ActiveVizTransition | null,
-        dayFrame: null as DayLayoutTransition | null,
-        zoomFrame: null as WeekDayZoomTransition | null,
-        snapshot: null as TimedViewSnapshot | null,
-      };
+      return emptyPlan;
     }
 
+    const startMs = draft.startDate.getTime();
+    const endMs = draft.endDate.getTime();
     const splitEventKeys = conflicts.overlappingTimed.map((c) => getExistingEventKey(c.event));
     const overlapLabel = hasTimedConflict
       ? conflicts.overlappingTimed.length === 1
@@ -1209,8 +1380,11 @@ function ConfirmEventView({
       : undefined;
 
     const isTargetDayView = targetKind === "conflict" || targetKind === "same-day";
+    const isTargetWeekView = targetKind === "week-timed" || targetKind === "week-allday";
+    const isTargetMonthLike = targetKind === "month" || targetKind === "far";
+
     let effectiveTransition: ActiveVizTransition | null = null;
-    const prev = prevTimedViewRef.current;
+    const prev = prevVizViewRef.current;
 
     if (
       activeVizTransition &&
@@ -1248,9 +1422,126 @@ function ConfirmEventView({
           activeVizTransition.direction === "week-to-day" ? splitEventKeys : activeVizTransition.splitEventKeys,
         overlapLabel: activeVizTransition.direction === "week-to-day" ? overlapLabel : activeVizTransition.overlapLabel,
       };
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "week-month-morph" &&
+      ((activeVizTransition.direction === "week-to-month" &&
+        targetKind === "month" &&
+        activeVizTransition.monthDayKey === dayKey) ||
+        (activeVizTransition.direction === "month-to-week" &&
+          isTargetWeekView &&
+          activeVizTransition.weekDayKey === dayKey &&
+          activeVizTransition.weekMode === (targetKind === "week-allday" ? "allday" : "timed")))
+    ) {
+      effectiveTransition = {
+        ...activeVizTransition,
+        toStart: draft.startDate,
+        toEnd: draft.endDate,
+        monthSideConflict:
+          activeVizTransition.direction === "week-to-month" ? hasTimedConflict : activeVizTransition.monthSideConflict,
+        overlapLabel:
+          activeVizTransition.direction === "week-to-month" ? overlapLabel : activeVizTransition.overlapLabel,
+      };
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "month-day-zoom" &&
+      ((activeVizTransition.direction === "month-to-day" && isTargetDayView && activeVizTransition.dayKey === dayKey) ||
+        (activeVizTransition.direction === "day-to-month" &&
+          isTargetMonthLike &&
+          activeVizTransition.monthDayKey === dayKey))
+    ) {
+      effectiveTransition = {
+        ...activeVizTransition,
+        toStart: draft.startDate,
+        toEnd: draft.endDate,
+        daySideConflict:
+          activeVizTransition.direction === "month-to-day"
+            ? targetKind === "conflict"
+            : activeVizTransition.daySideConflict,
+        splitEventKeys:
+          activeVizTransition.direction === "month-to-day" ? splitEventKeys : activeVizTransition.splitEventKeys,
+        overlapLabel:
+          activeVizTransition.direction === "month-to-day" ? overlapLabel : activeVizTransition.overlapLabel,
+      };
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "month-far-morph" &&
+      ((activeVizTransition.direction === "month-to-far" &&
+        targetKind === "far" &&
+        activeVizTransition.toDayKey === dayKey) ||
+        (activeVizTransition.direction === "far-to-month" &&
+          targetKind === "month" &&
+          activeVizTransition.toDayKey === dayKey))
+    ) {
+      effectiveTransition = activeVizTransition;
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "day-slide" &&
+      isTargetDayView &&
+      activeVizTransition.dayKey === dayKey &&
+      activeVizTransition.hasConflict === (targetKind === "conflict") &&
+      activeVizTransition.toStart.getTime() === startMs &&
+      activeVizTransition.toEnd.getTime() === endMs
+    ) {
+      effectiveTransition = {
+        ...activeVizTransition,
+        splitEventKeys,
+        overlapLabel,
+      };
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "week-slide" &&
+      isTargetWeekView &&
+      activeVizTransition.targetKind === targetKind &&
+      activeVizTransition.toDayKey === dayKey &&
+      activeVizTransition.toStart.getTime() === startMs &&
+      activeVizTransition.toEnd.getTime() === endMs
+    ) {
+      effectiveTransition = activeVizTransition;
+    } else if (
+      activeVizTransition &&
+      activeVizTransition.type === "month-slide" &&
+      isTargetMonthLike &&
+      activeVizTransition.targetKind === targetKind &&
+      activeVizTransition.toDayKey === dayKey
+    ) {
+      effectiveTransition = activeVizTransition;
     } else if (prev) {
       const wasDayView = prev.kind === "conflict" || prev.kind === "same-day";
-      if (prev.kind === "week-timed" && isTargetDayView) {
+      const wasWeekView = prev.kind === "week-timed" || prev.kind === "week-allday";
+      const wasMonthLike = prev.kind === "month" || prev.kind === "far";
+
+      if (wasWeekView && targetKind === "month") {
+        effectiveTransition = {
+          type: "week-month-morph",
+          direction: "week-to-month",
+          weekMode: prev.kind === "week-allday" ? "allday" : "timed",
+          weekDayKey: prev.dayKey,
+          monthDayKey: dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          monthSideConflict: hasTimedConflict,
+          overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (prev.kind === "month" && isTargetWeekView) {
+        effectiveTransition = {
+          type: "week-month-morph",
+          direction: "month-to-week",
+          weekMode: targetKind === "week-allday" ? "allday" : "timed",
+          weekDayKey: dayKey,
+          monthDayKey: prev.dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          monthSideConflict: Boolean(prev.overlapLabel),
+          overlapLabel: prev.overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (prev.kind === "week-timed" && isTargetDayView) {
         effectiveTransition = {
           type: "week-day-zoom",
           direction: "week-to-day",
@@ -1280,6 +1571,54 @@ function ConfirmEventView({
           overlapLabel: prev.overlapLabel,
           stepIndex: 0,
         };
+      } else if (wasMonthLike && isTargetDayView) {
+        effectiveTransition = {
+          type: "month-day-zoom",
+          direction: "month-to-day",
+          monthVariant: prev.kind === "far" ? "far" : "month",
+          monthDayKey: prev.dayKey,
+          dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          daySideConflict: targetKind === "conflict",
+          splitEventKeys,
+          overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (wasDayView && isTargetMonthLike) {
+        effectiveTransition = {
+          type: "month-day-zoom",
+          direction: "day-to-month",
+          monthVariant: targetKind === "far" ? "far" : "month",
+          monthDayKey: dayKey,
+          dayKey: prev.dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          daySideConflict: prev.kind === "conflict",
+          splitEventKeys: prev.splitEventKeys,
+          overlapLabel: prev.overlapLabel,
+          stepIndex: 0,
+        };
+      } else if (prev.kind === "month" && targetKind === "far") {
+        effectiveTransition = {
+          type: "month-far-morph",
+          direction: "month-to-far",
+          fromDayKey: prev.dayKey,
+          toDayKey: dayKey,
+          stepIndex: 0,
+        };
+      } else if (prev.kind === "far" && targetKind === "month") {
+        effectiveTransition = {
+          type: "month-far-morph",
+          direction: "far-to-month",
+          fromDayKey: prev.dayKey,
+          toDayKey: dayKey,
+          stepIndex: 0,
+        };
       } else if (wasDayView && isTargetDayView && prev.dayKey === dayKey && prev.kind !== targetKind) {
         const direction = targetKind === "same-day" ? "leave-conflict" : "enter-conflict";
         effectiveTransition = {
@@ -1294,11 +1633,64 @@ function ConfirmEventView({
           overlapLabel: direction === "leave-conflict" ? prev.overlapLabel : overlapLabel,
           stepIndex: 0,
         };
+      } else if (
+        wasDayView &&
+        isTargetDayView &&
+        (prev.dayKey !== dayKey || prev.startMs !== startMs || prev.endMs !== endMs)
+      ) {
+        const pageDir: -1 | 0 | 1 = prev.dayKey === dayKey ? 0 : dayKey > prev.dayKey ? 1 : -1;
+        effectiveTransition = {
+          type: "day-slide",
+          dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          hasConflict: targetKind === "conflict",
+          splitEventKeys,
+          overlapLabel,
+          pageDir,
+          stepIndex: 0,
+        };
+      } else if (
+        (targetKind === "week-timed" || targetKind === "week-allday") &&
+        prev.kind === targetKind &&
+        (prev.dayKey !== dayKey || prev.startMs !== startMs || prev.endMs !== endMs)
+      ) {
+        effectiveTransition = {
+          type: "week-slide",
+          targetKind,
+          fromDayKey: prev.dayKey,
+          toDayKey: dayKey,
+          fromStart: prev.visualStart,
+          fromEnd: prev.visualEnd,
+          toStart: draft.startDate,
+          toEnd: draft.endDate,
+          stepIndex: 0,
+        };
+      } else if (
+        (targetKind === "month" || targetKind === "far") &&
+        prev.kind === targetKind &&
+        prev.dayKey !== dayKey
+      ) {
+        effectiveTransition = {
+          type: "month-slide",
+          targetKind,
+          fromDayKey: prev.dayKey,
+          toDayKey: dayKey,
+          stepIndex: 0,
+        };
       }
     }
 
     let dayFrame: DayLayoutTransition | null = null;
-    let zoomFrame: WeekDayZoomTransition | null = null;
+    let weekDayZoomFrame: WeekDayZoomTransition | null = null;
+    let weekSlideFrame: WeekSlideTransition | null = null;
+    let monthSlideFrame: MonthSlideTransition | null = null;
+    let weekMonthMorphFrame: WeekMonthMorphTransition | null = null;
+    let monthDayZoomFrame: MonthDayZoomTransition | null = null;
+    let monthFarMorphFrame: MonthFarMorphTransition | null = null;
+
     if (effectiveTransition) {
       const steps = getTransitionSteps(effectiveTransition.type);
       const progress = steps[Math.min(effectiveTransition.stepIndex, steps.length - 1)];
@@ -1313,29 +1705,121 @@ function ConfirmEventView({
           effectiveTransition.splitEventKeys,
           effectiveTransition.overlapLabel,
         );
-      } else if (progress < 0.999) {
-        zoomFrame = computeWeekDayZoomFrame(
-          effectiveTransition.direction,
-          progress,
-          effectiveTransition.focusDayKey,
-          effectiveTransition.weekDayKey,
-          effectiveTransition.fromStart,
-          effectiveTransition.fromEnd,
-          effectiveTransition.toStart,
-          effectiveTransition.toEnd,
-          effectiveTransition.daySideConflict,
-          effectiveTransition.splitEventKeys,
-          effectiveTransition.overlapLabel,
-        );
+      } else if (effectiveTransition.type === "day-slide") {
+        if (progress < 0.999) {
+          dayFrame = computeDaySlideFrame(
+            progress,
+            effectiveTransition.fromStart,
+            effectiveTransition.fromEnd,
+            effectiveTransition.toStart,
+            effectiveTransition.toEnd,
+            effectiveTransition.hasConflict,
+            effectiveTransition.splitEventKeys,
+            effectiveTransition.overlapLabel,
+            effectiveTransition.pageDir,
+          );
+        }
+      } else if (effectiveTransition.type === "week-day-zoom") {
+        if (progress < 0.999) {
+          weekDayZoomFrame = computeWeekDayZoomFrame(
+            effectiveTransition.direction,
+            progress,
+            effectiveTransition.focusDayKey,
+            effectiveTransition.weekDayKey,
+            effectiveTransition.fromStart,
+            effectiveTransition.fromEnd,
+            effectiveTransition.toStart,
+            effectiveTransition.toEnd,
+            effectiveTransition.daySideConflict,
+            effectiveTransition.splitEventKeys,
+            effectiveTransition.overlapLabel,
+          );
+        }
+      } else if (effectiveTransition.type === "week-month-morph") {
+        if (progress < 0.999) {
+          weekMonthMorphFrame = computeWeekMonthMorphFrame(
+            effectiveTransition.direction,
+            effectiveTransition.weekMode,
+            progress,
+            effectiveTransition.weekDayKey,
+            effectiveTransition.monthDayKey,
+            effectiveTransition.fromStart,
+            effectiveTransition.fromEnd,
+            effectiveTransition.toStart,
+            effectiveTransition.toEnd,
+            effectiveTransition.monthSideConflict,
+            effectiveTransition.overlapLabel,
+          );
+        }
+      } else if (effectiveTransition.type === "month-day-zoom") {
+        if (progress < 0.999) {
+          monthDayZoomFrame = computeMonthDayZoomFrame(
+            effectiveTransition.direction,
+            effectiveTransition.monthVariant,
+            progress,
+            effectiveTransition.monthDayKey,
+            effectiveTransition.dayKey,
+            effectiveTransition.fromStart,
+            effectiveTransition.fromEnd,
+            effectiveTransition.toStart,
+            effectiveTransition.toEnd,
+            effectiveTransition.daySideConflict,
+            effectiveTransition.splitEventKeys,
+            effectiveTransition.overlapLabel,
+          );
+        }
+      } else if (effectiveTransition.type === "month-far-morph") {
+        if (progress < 0.999) {
+          monthFarMorphFrame = computeMonthFarMorphFrame(
+            effectiveTransition.direction,
+            progress,
+            effectiveTransition.fromDayKey,
+            effectiveTransition.toDayKey,
+          );
+        }
+      } else if (effectiveTransition.type === "week-slide") {
+        if (progress < 0.999) {
+          weekSlideFrame = computeWeekSlideFrame(
+            progress,
+            effectiveTransition.fromDayKey,
+            effectiveTransition.toDayKey,
+            effectiveTransition.fromStart,
+            effectiveTransition.fromEnd,
+            effectiveTransition.toStart,
+            effectiveTransition.toEnd,
+          );
+        }
+      } else if (effectiveTransition.type === "month-slide") {
+        if (progress < 0.999) {
+          monthSlideFrame = computeMonthSlideFrame(
+            progress,
+            effectiveTransition.fromDayKey,
+            effectiveTransition.toDayKey,
+          );
+        }
       }
     }
 
-    const visualStart = dayFrame?.visualStartDate ?? zoomFrame?.visualStartDate ?? draft.startDate;
-    const visualEnd = dayFrame?.visualEndDate ?? zoomFrame?.visualEndDate ?? draft.endDate;
+    const visualStart =
+      dayFrame?.visualStartDate ??
+      weekDayZoomFrame?.visualStartDate ??
+      weekMonthMorphFrame?.visualStartDate ??
+      monthDayZoomFrame?.visualStartDate ??
+      weekSlideFrame?.visualStartDate ??
+      draft.startDate;
+    const visualEnd =
+      dayFrame?.visualEndDate ??
+      weekDayZoomFrame?.visualEndDate ??
+      weekMonthMorphFrame?.visualEndDate ??
+      monthDayZoomFrame?.visualEndDate ??
+      weekSlideFrame?.visualEndDate ??
+      draft.endDate;
 
-    const snapshot: TimedViewSnapshot = {
+    const snapshot: VizViewSnapshot = {
       dayKey,
       kind: targetKind,
+      startMs,
+      endMs,
       visualStart,
       visualEnd,
       splitEventKeys:
@@ -1344,15 +1828,24 @@ function ConfirmEventView({
           : effectiveTransition?.type === "day-split"
             ? effectiveTransition.splitEventKeys
             : [],
-      overlapLabel:
-        targetKind === "conflict"
-          ? overlapLabel
-          : effectiveTransition?.type === "day-split"
-            ? effectiveTransition.overlapLabel
-            : undefined,
+      overlapLabel: hasTimedConflict
+        ? overlapLabel
+        : effectiveTransition?.type === "day-split"
+          ? effectiveTransition.overlapLabel
+          : undefined,
     };
 
-    return { effectiveTransition, dayFrame, zoomFrame, snapshot };
+    return {
+      effectiveTransition,
+      dayFrame,
+      weekDayZoomFrame,
+      weekSlideFrame,
+      monthSlideFrame,
+      weekMonthMorphFrame,
+      monthDayZoomFrame,
+      monthFarMorphFrame,
+      snapshot,
+    };
   }, [
     draft.isAllDay,
     draft.startDate,
@@ -1362,10 +1855,12 @@ function ConfirmEventView({
     existingEvents,
     activeVizTransition,
     forceDayView,
+    returnEpoch,
   ]);
 
   useEffect(() => {
-    prevTimedViewRef.current = vizTransitionPlan.snapshot;
+    prevVizViewRef.current = vizTransitionPlan.snapshot;
+    latestSnapshotRef.current = vizTransitionPlan.snapshot;
     const tr = vizTransitionPlan.effectiveTransition;
     if (!tr) {
       if (activeVizTransition !== null) {
@@ -1384,7 +1879,7 @@ function ConfirmEventView({
 
     const timer = setTimeout(() => {
       setActiveVizTransition({ ...tr, stepIndex: tr.stepIndex + 1 });
-    }, VIZ_TRANSITION_FRAME_MS);
+    }, getTransitionFrameMs(tr.type));
 
     return () => {
       clearTimeout(timer);
@@ -1414,7 +1909,12 @@ function ConfirmEventView({
       appearance: environment.appearance,
       timeAxis: stableAxis,
       dayTransition: vizTransitionPlan.dayFrame,
-      weekDayZoom: vizTransitionPlan.zoomFrame,
+      weekDayZoom: vizTransitionPlan.weekDayZoomFrame,
+      weekSlide: vizTransitionPlan.weekSlideFrame,
+      monthSlide: vizTransitionPlan.monthSlideFrame,
+      weekMonthMorph: vizTransitionPlan.weekMonthMorphFrame,
+      monthDayZoom: vizTransitionPlan.monthDayZoomFrame,
+      monthFarMorph: vizTransitionPlan.monthFarMorphFrame,
       forceDayView,
     });
   }, [
@@ -1431,14 +1931,24 @@ function ConfirmEventView({
     existingEvents,
     scheduleStatus,
     vizTransitionPlan.dayFrame,
-    vizTransitionPlan.zoomFrame,
+    vizTransitionPlan.weekDayZoomFrame,
+    vizTransitionPlan.weekSlideFrame,
+    vizTransitionPlan.monthSlideFrame,
+    vizTransitionPlan.weekMonthMorphFrame,
+    vizTransitionPlan.monthDayZoomFrame,
+    vizTransitionPlan.monthFarMorphFrame,
     forceDayView,
   ]);
 
   const handleChildDraftSync = useCallback((nextDraft: EventDraft) => {
     setDraft(nextDraft);
-    prevTimedViewRef.current = null;
     setActiveVizTransition(null);
+  }, []);
+
+  const handleReturnFromDayView = useCallback((returnedDaySnapshot: VizViewSnapshot) => {
+    prevVizViewRef.current = returnedDaySnapshot;
+    setActiveVizTransition(null);
+    setReturnEpoch((n) => n + 1);
   }, []);
 
   const canOpenDayView =
@@ -1453,6 +1963,7 @@ function ConfirmEventView({
       modelLabel={modelLabel}
       isRoot={false}
       forceDayView
+      entryFromMonthVariant={viz.kind === "far" ? "far" : viz.kind === "month" ? "month" : undefined}
       initialSchedule={
         scheduleStatus === "ready"
           ? {
@@ -1463,6 +1974,7 @@ function ConfirmEventView({
           : undefined
       }
       onDraftSync={handleChildDraftSync}
+      onReturnFromDayView={handleReturnFromDayView}
       onCalendarsReloaded={handleCalendarsSync}
       onPromptUpdated={onPromptUpdated}
     />

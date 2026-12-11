@@ -33,6 +33,10 @@ export interface DayLayoutTransition {
   splitEventKeys: string[];
   /** Optional overlap badge text held briefly while transitioning out of conflict */
   overlapLabel?: string;
+  /** Optional horizontal page slide offset for stepping between days in forceDayView */
+  pageSlideOffsetX?: number;
+  /** Optional opacity for horizontal page slide */
+  pageSlideOpacity?: number;
 }
 
 export interface WeekDayZoomTransition {
@@ -56,6 +60,59 @@ export interface WeekDayZoomTransition {
   overlapLabel?: string;
 }
 
+export interface WeekSlideTransition {
+  fromDayKey: string;
+  toDayKey: string;
+  slideT: number;
+  visualStartDate: Date;
+  visualEndDate: Date;
+}
+
+export interface MonthSlideTransition {
+  fromDayKey: string;
+  toDayKey: string;
+  slideT: number;
+  crossMonthDir: -1 | 0 | 1;
+}
+
+export interface WeekMonthMorphTransition {
+  direction: "week-to-month" | "month-to-week";
+  weekMode: "timed" | "allday";
+  /** 0 = 7-day Week view, 1 = Target Month view */
+  morphT: number;
+  /** 0..1 staged lead/follow glide */
+  slideT: number;
+  weekDayKey: string;
+  monthDayKey: string;
+  visualStartDate: Date;
+  visualEndDate: Date;
+  monthSideConflict: boolean;
+  overlapLabel?: string;
+}
+
+export interface MonthDayZoomTransition {
+  direction: "month-to-day" | "day-to-month";
+  monthVariant: "month" | "far";
+  /** 0 = Month/Far calendar, 1 = Single-Day timeline */
+  zoomT: number;
+  monthDayKey: string;
+  dayKey: string;
+  visualStartDate: Date;
+  visualEndDate: Date;
+  daySideConflict: boolean;
+  splitEventKeys: string[];
+  overlapLabel?: string;
+}
+
+export interface MonthFarMorphTransition {
+  direction: "month-to-far" | "far-to-month";
+  /** 0 = Target Month, 1 = 12-Month Horizon */
+  farT: number;
+  fromDayKey: string;
+  toDayKey: string;
+  slideT: number;
+}
+
 export type ScheduleStatus = "loading" | "error" | "ready";
 
 export interface VizInput {
@@ -76,6 +133,11 @@ export interface VizInput {
   timeAxis?: TimeAxisWindow | null;
   dayTransition?: DayLayoutTransition | null;
   weekDayZoom?: WeekDayZoomTransition | null;
+  weekSlide?: WeekSlideTransition | null;
+  monthSlide?: MonthSlideTransition | null;
+  weekMonthMorph?: WeekMonthMorphTransition | null;
+  monthDayZoom?: MonthDayZoomTransition | null;
+  monthFarMorph?: MonthFarMorphTransition | null;
   forceDayView?: boolean;
 }
 
@@ -749,6 +811,233 @@ export function computeWeekDayZoomFrame(
   };
 }
 
+function interpolateTimeOnDay(
+  dayKey: string,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+  t: number,
+): { visualStartDate: Date; visualEndDate: Date } {
+  const fromStartHr = fromStart.getHours() + fromStart.getMinutes() / 60;
+  const fromEndHr = fromEnd.getHours() + fromEnd.getMinutes() / 60;
+  const toStartHr = toStart.getHours() + toStart.getMinutes() / 60;
+  const toEndHr = toEnd.getHours() + toEnd.getMinutes() / 60;
+  const interpStartHr = fromStartHr + (toStartHr - fromStartHr) * t;
+  const interpEndHr = fromEndHr + (toEndHr - fromEndHr) * t;
+
+  const baseDay = parseDateInput(dayKey, true);
+  const visualStartDate = new Date(
+    baseDay.getFullYear(),
+    baseDay.getMonth(),
+    baseDay.getDate(),
+    Math.floor(interpStartHr),
+    Math.round((interpStartHr % 1) * 60),
+    0,
+    0,
+  );
+  const visualEndDate = new Date(
+    baseDay.getFullYear(),
+    baseDay.getMonth(),
+    baseDay.getDate(),
+    Math.floor(interpEndHr),
+    Math.round((interpEndHr % 1) * 60),
+    0,
+    0,
+  );
+  return { visualStartDate, visualEndDate };
+}
+
+/**
+ * Smooth intra-day glide for time shifts (±30m), duration changes, or day-page steps in Day View.
+ */
+export function computeDaySlideFrame(
+  progress: number,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+  hasConflict: boolean,
+  splitEventKeys: string[],
+  overlapLabel?: string,
+  pageDir: -1 | 0 | 1 = 0,
+): DayLayoutTransition {
+  const slideT = easeOutCubic(clamp01(progress));
+  const visualStartDate =
+    pageDir !== 0
+      ? toStart
+      : new Date(Math.round(fromStart.getTime() + (toStart.getTime() - fromStart.getTime()) * slideT));
+  const visualEndDate =
+    pageDir !== 0 ? toEnd : new Date(Math.round(fromEnd.getTime() + (toEnd.getTime() - fromEnd.getTime()) * slideT));
+
+  return {
+    splitT: hasConflict ? 1 : 0,
+    colorT: hasConflict ? 1 : 0,
+    hatchOpacity: hasConflict ? 1 : 0,
+    visualStartDate,
+    visualEndDate,
+    splitEventKeys,
+    overlapLabel,
+    pageSlideOffsetX: pageDir !== 0 ? pageDir * 34 * (1 - slideT) : 0,
+    pageSlideOpacity: pageDir !== 0 ? 0.35 + 0.65 * slideT : 1,
+  };
+}
+
+/**
+ * Smooth intra-week glide for moving across days or times inside 7-day Week View / All-Day Strip.
+ */
+export function computeWeekSlideFrame(
+  progress: number,
+  fromDayKey: string,
+  toDayKey: string,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+): WeekSlideTransition {
+  const slideT = easeOutCubic(clamp01(progress));
+  const { visualStartDate, visualEndDate } = interpolateTimeOnDay(toDayKey, fromStart, fromEnd, toStart, toEnd, slideT);
+  return {
+    fromDayKey,
+    toDayKey,
+    slideT,
+    visualStartDate,
+    visualEndDate,
+  };
+}
+
+/**
+ * Smooth intra-month pill glide (same month) or directional calendar page slide (cross-month).
+ */
+export function computeMonthSlideFrame(progress: number, fromDayKey: string, toDayKey: string): MonthSlideTransition {
+  const slideT = easeOutCubic(clamp01(progress));
+  const fromMonth = fromDayKey.slice(0, 7);
+  const toMonth = toDayKey.slice(0, 7);
+  const crossMonthDir: -1 | 0 | 1 = fromMonth === toMonth ? 0 : toMonth > fromMonth ? 1 : -1;
+  return {
+    fromDayKey,
+    toDayKey,
+    slideT,
+    crossMonthDir,
+  };
+}
+
+/**
+ * Staged 7-day Week <-> Target Month spatial camera morph:
+ * - week-to-month: nudges slightly along the week column, then pulls back into the Month grid
+ *   while morphing the event card directly into the target date pill and sliding the summary panel in.
+ * - month-to-week: glides the target date pill inside the Month grid toward the destination day,
+ *   slides the summary panel out, and zooms into the 7-day rolling Week view while blooming the
+ *   pill straight into the Week event block.
+ */
+export function computeWeekMonthMorphFrame(
+  direction: "week-to-month" | "month-to-week",
+  weekMode: "timed" | "allday",
+  progress: number,
+  weekDayKey: string,
+  monthDayKey: string,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+  monthSideConflict: boolean,
+  overlapLabel?: string,
+): WeekMonthMorphTransition {
+  const p = clamp01(progress);
+  let morphT: number;
+  let slideT: number;
+
+  if (direction === "week-to-month") {
+    slideT = easeOutCubic(clamp01(p / 0.34));
+    morphT = easeInOutCubic(clamp01((p - 0.1) / 0.9));
+  } else {
+    slideT = easeOutCubic(clamp01(p / 0.34));
+    morphT = 1 - easeInOutCubic(clamp01((p - 0.14) / 0.86));
+  }
+
+  const timeT = easeOutCubic(p);
+  const { visualStartDate, visualEndDate } = interpolateTimeOnDay(
+    direction === "week-to-month" ? monthDayKey : weekDayKey,
+    fromStart,
+    fromEnd,
+    toStart,
+    toEnd,
+    timeT,
+  );
+
+  return {
+    direction,
+    weekMode,
+    morphT,
+    slideT,
+    weekDayKey,
+    monthDayKey,
+    visualStartDate,
+    visualEndDate,
+    monthSideConflict,
+    overlapLabel,
+  };
+}
+
+/**
+ * Spatial Month/Far <-> Single-Day Timeline zoom:
+ * Powers pressing Enter to inspect a day from Month/Far, pressing Esc back out,
+ * and direct jumps between Month and Today / near-term Conflict.
+ */
+export function computeMonthDayZoomFrame(
+  direction: "month-to-day" | "day-to-month",
+  monthVariant: "month" | "far",
+  progress: number,
+  monthDayKey: string,
+  dayKey: string,
+  fromStart: Date,
+  fromEnd: Date,
+  toStart: Date,
+  toEnd: Date,
+  daySideConflict: boolean,
+  splitEventKeys: string[],
+  overlapLabel?: string,
+): MonthDayZoomTransition {
+  const p = clamp01(progress);
+  const zoomT = direction === "month-to-day" ? easeInOutCubic(p) : 1 - easeInOutCubic(p);
+  const timeT = easeOutCubic(p);
+  const { visualStartDate, visualEndDate } = interpolateTimeOnDay(dayKey, fromStart, fromEnd, toStart, toEnd, timeT);
+
+  return {
+    direction,
+    monthVariant,
+    zoomT,
+    monthDayKey,
+    dayKey,
+    visualStartDate,
+    visualEndDate,
+    daySideConflict,
+    splitEventKeys,
+    overlapLabel,
+  };
+}
+
+/**
+ * Smooth Target Month <-> 12-Month Horizon morph (shared 560x326 canvas).
+ */
+export function computeMonthFarMorphFrame(
+  direction: "month-to-far" | "far-to-month",
+  progress: number,
+  fromDayKey: string,
+  toDayKey: string,
+): MonthFarMorphTransition {
+  const p = clamp01(progress);
+  const farT = direction === "month-to-far" ? easeInOutCubic(p) : 1 - easeInOutCubic(p);
+  const slideT = easeOutCubic(p);
+  return {
+    direction,
+    farT,
+    fromDayKey,
+    toDayKey,
+    slideT,
+  };
+}
+
 function renderDayTimelineSvg(
   input: VizInput,
   p: Palette,
@@ -979,7 +1268,14 @@ function renderDayTimelineSvg(
     <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
   `;
 
-  return svgWrap(W, H, p, defs + top + lines + existingSvg + newEv + nowLine + footer);
+  const pageOffsetX = tr?.pageSlideOffsetX ?? 0;
+  const pageOpacity = tr?.pageSlideOpacity ?? 1;
+  const body =
+    Math.abs(pageOffsetX) > 0.1 || pageOpacity < 0.999
+      ? `<g transform="translate(${pageOffsetX.toFixed(1)}, 0)" opacity="${pageOpacity.toFixed(3)}">${existingSvg}${newEv}${nowLine}</g>`
+      : `${existingSvg}${newEv}${nowLine}`;
+
+  return svgWrap(W, H, p, defs + top + lines + body + footer);
 }
 
 function renderTimezoneSvg(input: VizInput, p: Palette): string {
@@ -1146,24 +1442,36 @@ function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
   const colW = (W - leftPad - rightPad) / 7;
   const hdrY = 66;
   const gridTop = 100;
-  const evStartHr = input.startDate.getHours() + input.startDate.getMinutes() / 60;
-  const evEndHr = input.endDate.getHours() + input.endDate.getMinutes() / 60;
+  const ws = input.weekSlide ?? null;
+  const visualStart = ws ? ws.visualStartDate : input.startDate;
+  const visualEnd = ws ? ws.visualEndDate : input.endDate;
+  const evStartHr = visualStart.getHours() + visualStart.getMinutes() / 60;
+  const evEndHr = visualEnd.getHours() + visualEnd.getMinutes() / 60;
   const axis = computeStableTimeAxis(input.startDate, input.endDate, input.timeAxis, 8);
   const winStart = axis.startHour;
   const winSpan = Math.max(4, axis.endHour - axis.startHour);
   const rowH = 208 / winSpan;
   const yAt = (hr: number) => gridTop + (hr - winStart) * rowH;
 
+  const targetCol = Math.max(
+    0,
+    days.findIndex((d) => d.target),
+  );
+  const fromCol = ws ? diffCalendarDays(windowOrigin, parseDateInput(ws.fromDayKey, true)) : targetCol;
+  const activeColFloat = ws ? fromCol + (targetCol - fromCol) * clamp01(ws.slideT) : targetCol;
+
   let cols = "";
+  const activeColX = leftPad + activeColFloat * colW;
+  cols += `<rect x="${(activeColX + 2).toFixed(1)}" y="${hdrY - 4}" width="${(colW - 4).toFixed(1)}" height="${H - hdrY - 10}" rx="8" fill="${p.blueSoft}" fill-opacity="0.36"/>`;
+
   days.forEach((day, idx) => {
     const x = leftPad + idx * colW;
-    if (day.target) {
-      cols += `<rect x="${x + 2}" y="${hdrY - 4}" width="${colW - 4}" height="${H - hdrY - 10}" rx="8" fill="${p.blueSoft}" fill-opacity="0.36"/>`;
-    } else if (day.wknd) {
+    const isHighlightCol = Math.abs(idx - activeColFloat) < 0.45;
+    if (!isHighlightCol && day.wknd) {
       cols += `<rect x="${x + 2}" y="${gridTop}" width="${colW - 4}" height="${H - gridTop - 14}" rx="6" fill="${p.weekendBg}"/>`;
     }
-    cols += `<text x="${x + colW / 2}" y="${hdrY + 8}" text-anchor="middle" fill="${day.target ? p.blue : p.text3}" font-size="9.5" font-weight="650">${day.dow}</text>`;
-    if (day.target) {
+    cols += `<text x="${x + colW / 2}" y="${hdrY + 8}" text-anchor="middle" fill="${isHighlightCol ? p.blue : p.text3}" font-size="9.5" font-weight="650">${day.dow}</text>`;
+    if (isHighlightCol) {
       cols += `<circle cx="${x + colW / 2}" cy="${hdrY + 22}" r="10" fill="${p.blue}"/>`;
       cols += `<text x="${x + colW / 2}" y="${hdrY + 26}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${day.num}</text>`;
     } else if (day.today) {
@@ -1206,17 +1514,13 @@ function renderWeekTimedSvg(input: VizInput, p: Palette, now: Date): string {
     }
   }
 
-  const targetCol = Math.max(
-    0,
-    days.findIndex((d) => d.target),
-  );
-  const fx = leftPad + targetCol * colW + 3;
+  const fx = activeColX + 3;
   const fy = Math.max(gridTop, yAt(evStartHr));
   const fh = Math.max(28, Math.min(gridTop + winSpan * rowH - fy, (evEndHr - evStartHr) * rowH));
   const targetEv = `
-    <rect x="${fx}" y="${fy}" width="${colW - 6}" height="${fh}" rx="6" fill="${p.blue}" fill-opacity="0.94"/>
-    <text x="${fx + 6}" y="${fy + 13}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, 8))}</text>
-    <text x="${fx + 6}" y="${fy + 24}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(input.startDate)}</text>
+    <rect x="${fx.toFixed(1)}" y="${fy.toFixed(1)}" width="${(colW - 6).toFixed(1)}" height="${fh.toFixed(1)}" rx="6" fill="${p.blue}" fill-opacity="0.94"/>
+    <text x="${(fx + 6).toFixed(1)}" y="${(fy + 13).toFixed(1)}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, 8))}</text>
+    <text x="${(fx + 6).toFixed(1)}" y="${(fy + 24).toFixed(1)}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(input.startDate)}</text>
   `;
 
   return svgWrap(W, H, p, top + cols + hours + ghosts + targetEv);
@@ -1279,12 +1583,7 @@ function renderWeekDayZoomSvg(
   const focusColRaw = days.findIndex((d) => d.key === zoom.focusDayKey);
   const weekColRaw = days.findIndex((d) => d.key === zoom.weekDayKey);
   const focusCol =
-    focusColRaw >= 0
-      ? focusColRaw
-      : Math.max(
-          0,
-          days.findIndex((d) => d.today),
-        );
+    focusColRaw >= 0 ? focusColRaw : diffCalendarDays(windowOrigin, parseDateInput(zoom.focusDayKey, true));
   const weekCol = weekColRaw >= 0 ? weekColRaw : focusCol;
 
   const activeColFloat =
@@ -1555,7 +1854,7 @@ function renderWeekDayZoomSvg(
 
 function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
   const W = 560;
-  const H = 258;
+  const H = 326;
   const badge = formatRelativeBadge(input.startDate, input.endDate, true, now);
   const top = svgTopBar(
     W,
@@ -1575,8 +1874,14 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
   const pad = 4;
   const gap = 8;
   const cardW = (W - pad * 2 - gap * 6) / 7;
-  const cardY = 72;
-  const cardH = 122;
+  const cardY = 74;
+  const cardH = 198;
+
+  const targetCol = Math.max(0, diffCalendarDays(origin, parseDateInput(targetKey, true)));
+  const ws = input.weekSlide ?? null;
+  const fromCol = ws ? diffCalendarDays(origin, parseDateInput(ws.fromDayKey, true)) : targetCol;
+  const activeColFloat = ws ? fromCol + (targetCol - fromCol) * clamp01(ws.slideT) : targetCol;
+  const isSliding = Boolean(ws && ws.slideT < 0.999);
 
   let cards = "";
   let targetDayEvents = 0;
@@ -1585,38 +1890,49 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
     const key = formatLocalDateOnly(d);
     const isToday = key === todayKey;
     const isTarget = key === targetKey;
+    const isActiveCol = !isSliding ? isTarget : Math.abs(i - activeColFloat) < 0.45;
     const busy = Math.min(4, countEventsOnDay(key, input.existingEvents));
     if (isTarget) targetDayEvents = busy;
 
     const x = pad + i * (cardW + gap);
-    const bg = isTarget ? p.coralSoft : isToday ? p.surface2 : p.surface;
-    const brd = isTarget ? p.coralBorder : isToday ? p.todayRing : p.border;
-    const bw = isTarget ? 1.6 : 1;
+    const bg = !isSliding && isTarget ? p.coralSoft : isToday ? p.surface2 : p.surface;
+    const brd = !isSliding && isTarget ? p.coralBorder : isToday ? p.todayRing : p.border;
+    const bw = !isSliding && isTarget ? 1.6 : 1;
 
     cards += `
-      <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="${bg}" stroke="${brd}" stroke-width="${bw}"/>
-      <text x="${x + cardW / 2}" y="${cardY + 24}" text-anchor="middle" fill="${isTarget ? p.coral : p.text3}" font-size="10" font-weight="650">${DOW_UPPER[d.getDay()]}</text>
-      <text x="${x + cardW / 2}" y="${cardY + 56}" text-anchor="middle" fill="${isTarget ? p.text : p.text2}" font-size="22" font-weight="700">${d.getDate()}</text>
+      <rect x="${x.toFixed(1)}" y="${cardY}" width="${cardW.toFixed(1)}" height="${cardH}" rx="12" fill="${bg}" stroke="${brd}" stroke-width="${bw}"/>
+      <text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 30}" text-anchor="middle" fill="${isActiveCol ? p.coral : p.text3}" font-size="10" font-weight="650">${DOW_UPPER[d.getDay()]}</text>
+      <text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 72}" text-anchor="middle" fill="${isActiveCol ? p.text : p.text2}" font-size="24" font-weight="700">${d.getDate()}</text>
     `;
 
-    if (isTarget) {
+    if (!isSliding && isTarget) {
       cards += `
-        <rect x="${x + 7}" y="${cardY + 69}" width="${cardW - 14}" height="18" rx="9" fill="${p.coral}"/>
-        <text x="${x + cardW / 2}" y="${cardY + 81}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="700">ALL DAY</text>
+        <rect x="${(x + 7).toFixed(1)}" y="${cardY + 94}" width="${(cardW - 14).toFixed(1)}" height="20" rx="10" fill="${p.coral}"/>
+        <text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 107}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="700">ALL DAY</text>
       `;
     } else if (isToday) {
-      cards += `<text x="${x + cardW / 2}" y="${cardY + 76}" text-anchor="middle" fill="${p.coral}" font-size="9" font-weight="650">TODAY</text>`;
+      cards += `<text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 104}" text-anchor="middle" fill="${p.coral}" font-size="9" font-weight="650">TODAY</text>`;
     }
 
     if (busy > 0) {
       const span = (busy - 1) * 7;
       for (let b = 0; b < busy; b++) {
         const dx = x + cardW / 2 - span / 2 + b * 7;
-        cards += `<circle cx="${dx}" cy="${cardY + 98}" r="2.2" fill="${isTarget ? p.coral : p.text3}" fill-opacity="0.75"/>`;
+        cards += `<circle cx="${dx.toFixed(1)}" cy="${cardY + 148}" r="2.4" fill="${isActiveCol ? p.coral : p.text3}" fill-opacity="0.78"/>`;
       }
-    } else if (isTarget && (input.scheduleStatus ?? "ready") === "ready") {
-      cards += `<text x="${x + cardW / 2}" y="${cardY + 100}" text-anchor="middle" fill="${p.coral}" font-size="8.5" font-weight="550">Open day</text>`;
+    } else if (!isSliding && isTarget && (input.scheduleStatus ?? "ready") === "ready") {
+      cards += `<text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 150}" text-anchor="middle" fill="${p.coral}" font-size="8.8" font-weight="550">Open day</text>`;
     }
+  }
+
+  let slideOverlay = "";
+  if (isSliding) {
+    const sx = pad + activeColFloat * (cardW + gap);
+    slideOverlay = `
+      <rect x="${sx.toFixed(1)}" y="${cardY}" width="${cardW.toFixed(1)}" height="${cardH}" rx="12" fill="${p.coralSoft}" stroke="${p.coralBorder}" stroke-width="1.6"/>
+      <rect x="${(sx + 7).toFixed(1)}" y="${cardY + 94}" width="${(cardW - 14).toFixed(1)}" height="20" rx="10" fill="${p.coral}"/>
+      <text x="${(sx + cardW / 2).toFixed(1)}" y="${cardY + 107}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="700">ALL DAY</text>
+    `;
   }
 
   const endWindow = addDays(origin, 6);
@@ -1625,12 +1941,34 @@ function renderWeekAllDaySvg(input: VizInput, p: Palette, now: Date): string {
       ? `${targetDayEvents} other ${targetDayEvents === 1 ? "event" : "events"} on ${DOW_SHORT[input.startDate.getDay()]} · ⌥←/→ ±1d · ⌥↑/↓ ±1wk`
       : `All-day banner · Window ${MONTH_SHORT[origin.getMonth()]} ${origin.getDate()} – ${MONTH_SHORT[endWindow.getMonth()]} ${endWindow.getDate()}`;
   const footerBar = `
-    <rect x="4" y="210" width="${W - 8}" height="32" rx="9" fill="${p.surface}" stroke="${p.border}"/>
-    <circle cx="19" cy="226" r="4" fill="${p.coral}"/>
-    <text x="31" y="230" fill="${p.text2}" font-size="11">${escapeXml(footMsg)}</text>
+    <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${p.coral}"/>
+    <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footMsg)}</text>
   `;
 
-  return svgWrap(W, H, p, top + cards + footerBar);
+  return svgWrap(W, H, p, top + cards + slideOverlay + footerBar);
+}
+
+function getMonthGridGeometry(year: number, month: number, variant: "month" | "far") {
+  const cells = getMonthCells(year, month);
+  const rows = cells.length / 7;
+  const calX = 4;
+  const calY = variant === "far" ? 108 : 64;
+  const calW = variant === "far" ? 328 : 342;
+  const headerOffset = variant === "far" ? 36 : 42;
+  const cellW = calW / 7;
+  const cellH = variant === "far" ? (rows > 5 ? 23 : 27) : rows > 5 ? 29 : 34;
+  const cellCenter = (idx: number) => {
+    const col = idx % 7;
+    const row = Math.floor(idx / 7);
+    return {
+      col,
+      row,
+      cx: calX + col * cellW + cellW / 2,
+      cy: calY + headerOffset + row * cellH + cellH / 2,
+    };
+  };
+  return { cells, rows, calX, calY, calW, headerOffset, cellW, cellH, cellCenter };
 }
 
 function renderMonthSvg(
@@ -1641,7 +1979,7 @@ function renderMonthSvg(
   conflicts: ConflictAnalysis,
 ): string {
   const W = 560;
-  const H = 304;
+  const H = 326;
   const hasConflict = !input.isAllDay && conflicts.overlappingTimed.length > 0;
   const accent = hasConflict ? p.amber : p.indigo;
   const accentSoft = hasConflict ? p.amberSoft : p.indigoSoft;
@@ -1665,15 +2003,17 @@ function renderMonthSvg(
   const year = input.startDate.getFullYear();
   const month = input.startDate.getMonth();
   const targetDay = input.startDate.getDate();
+  const targetKey = formatLocalDateOnly(input.startDate);
   const todayKey = formatLocalDateOnly(now);
 
-  const calX = 4;
-  const calY = 66;
-  const calW = 342;
-  const cells = getMonthCells(year, month);
-  const rows = cells.length / 7;
-  const cellW = calW / 7;
-  const cellH = rows > 5 ? 29 : 34;
+  const geom = getMonthGridGeometry(year, month, "month");
+  const { cells, calX, calY, cellW, cellCenter } = geom;
+
+  const ms = input.monthSlide ?? null;
+  const sameMonthSlide = Boolean(ms && ms.crossMonthDir === 0 && ms.slideT < 0.999);
+  const toIdx = cells.findIndex((c) => c.dateKey === targetKey);
+  const fromIdx = sameMonthSlide ? cells.findIndex((c) => c.dateKey === ms!.fromDayKey) : -1;
+  const hasPillSlide = sameMonthSlide && toIdx >= 0 && fromIdx >= 0 && toIdx !== fromIdx;
 
   let grid = `<text x="${calX}" y="${calY + 14}" fill="${p.text}" font-size="13" font-weight="650">${MONTH_NAMES[month]} ${year}</text>`;
   ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
@@ -1681,26 +2021,39 @@ function renderMonthSvg(
   });
 
   cells.forEach((c, idx) => {
-    const col = idx % 7;
-    const row = Math.floor(idx / 7);
-    const cx = calX + col * cellW + cellW / 2;
-    const cy = calY + 42 + row * cellH + cellH / 2;
+    const { cx, cy } = cellCenter(idx);
     const isTarget = c.inMonth && c.day === targetDay;
     const isToday = c.dateKey === todayKey;
 
-    if (isTarget) {
-      grid += `<rect x="${cx - 15}" y="${cy - 11}" width="30" height="22" rx="7" fill="${accent}"/>`;
-      grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">${c.day}</text>`;
+    if (isTarget && !hasPillSlide) {
+      grid += `<rect x="${(cx - 15).toFixed(1)}" y="${(cy - 11).toFixed(1)}" width="30" height="22" rx="7" fill="${accent}"/>`;
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">${c.day}</text>`;
     } else {
       if (isToday) {
-        grid += `<circle cx="${cx}" cy="${cy}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+        grid += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
       }
-      grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${isToday ? p.coral : c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.3}" font-size="11.5" font-weight="${isToday ? 700 : 500}">${c.day}</text>`;
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="${isToday ? p.coral : c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.3}" font-size="11.5" font-weight="${isToday ? 700 : 500}">${c.day}</text>`;
       if (c.inMonth && countEventsOnDay(c.dateKey, input.existingEvents) > 0) {
-        grid += `<circle cx="${cx}" cy="${cy + 10}" r="1.7" fill="${p.text3}" fill-opacity="0.7"/>`;
+        grid += `<circle cx="${cx.toFixed(1)}" cy="${(cy + 10).toFixed(1)}" r="1.7" fill="${p.text3}" fill-opacity="0.7"/>`;
       }
     }
   });
+
+  if (hasPillSlide) {
+    const fromC = cellCenter(fromIdx);
+    const toC = cellCenter(toIdx);
+    const t = clamp01(ms!.slideT);
+    const px = fromC.cx + (toC.cx - fromC.cx) * t;
+    const py = fromC.cy + (toC.cy - fromC.cy) * t;
+    grid += `<rect x="${(px - 15).toFixed(1)}" y="${(py - 11).toFixed(1)}" width="30" height="22" rx="7" fill="${accent}"/>`;
+    grid += `<text x="${px.toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">${t < 0.45 ? cells[fromIdx].day : targetDay}</text>`;
+  }
+
+  if (ms && ms.crossMonthDir !== 0 && ms.slideT < 0.999) {
+    const dx = ms.crossMonthDir * 28 * (1 - clamp01(ms.slideT));
+    const op = 0.35 + 0.65 * clamp01(ms.slideT);
+    grid = `<g transform="translate(${dx.toFixed(1)}, 0)" opacity="${op.toFixed(3)}">${grid}</g>`;
+  }
 
   const rx = 362;
   const rw = W - rx - 4;
@@ -1716,35 +2069,46 @@ function renderMonthSvg(
   const primaryConflict = conflicts.overlappingTimed[0];
   const loadLine = hasConflict
     ? `
-    <circle cx="${rx + 18}" cy="${calY + 180}" r="3.2" fill="${p.amber}"/>
-    <text x="${rx + 26}" y="${calY + 184}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
+    <circle cx="${rx + 18}" cy="${calY + 188}" r="3.2" fill="${p.amber}"/>
+    <text x="${rx + 26}" y="${calY + 192}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
       conflicts.overlappingTimed.length === 1
         ? `Overlaps ${truncateVisual(primaryConflict.event.title, 15)}`
         : `${conflicts.overlappingTimed.length} overlapping events`,
     )}</text>`
-    : `<text x="${rx + 14}" y="${calY + 184}" fill="${p.text2}" font-size="10.5">${escapeXml(
+    : `<text x="${rx + 14}" y="${calY + 192}" fill="${p.text2}" font-size="10.5">${escapeXml(
         dayEventCount > 0
           ? `${dayEventCount} other ${dayEventCount === 1 ? "event" : "events"} that day`
           : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`,
       )}</text>`;
 
   const rightPanel = `
-    <rect x="${rx}" y="${calY + 4}" width="${rw}" height="198" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+    <rect x="${rx}" y="${calY + 4}" width="${rw}" height="212" rx="12" fill="${p.surface}" stroke="${p.border}"/>
     <text x="${rx + 14}" y="${calY + 28}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
     <text x="${rx + 14}" y="${calY + 52}" fill="${p.text}" font-size="17.5" font-weight="700">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
     <text x="${rx + 14}" y="${calY + 70}" fill="${accent}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
-    <line x1="${rx + 14}" y1="${calY + 86}" x2="${rx + rw - 14}" y2="${calY + 86}" stroke="${p.gridLine}"/>
-    <text x="${rx + 14}" y="${calY + 106}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">DISTANCE</text>
-    <text x="${rx + 14}" y="${calY + 123}" fill="${p.text2}" font-size="11.5">${escapeXml(distText)}</text>
-    <line x1="${rx + 14}" y1="${calY + 138}" x2="${rx + rw - 14}" y2="${calY + 138}" stroke="${p.gridLine}" stroke-width="2"/>
-    <circle cx="${rx + 16}" cy="${calY + 138}" r="3.5" fill="${p.coral}"/>
-    <circle cx="${rx + rw - 16}" cy="${calY + 138}" r="4.5" fill="${accent}"/>
-    <text x="${rx + 14}" y="${calY + 154}" fill="${p.text3}" font-size="9.5">${MONTH_SHORT[now.getMonth()]} ${now.getDate()}</text>
-    <text x="${rx + rw - 14}" y="${calY + 154}" text-anchor="end" fill="${accent}" font-size="9.5" font-weight="600">${MONTH_SHORT[month]} ${targetDay}</text>
+    <line x1="${rx + 14}" y1="${calY + 88}" x2="${rx + rw - 14}" y2="${calY + 88}" stroke="${p.gridLine}"/>
+    <text x="${rx + 14}" y="${calY + 110}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">DISTANCE</text>
+    <text x="${rx + 14}" y="${calY + 128}" fill="${p.text2}" font-size="11.5">${escapeXml(distText)}</text>
+    <line x1="${rx + 14}" y1="${calY + 144}" x2="${rx + rw - 14}" y2="${calY + 144}" stroke="${p.gridLine}" stroke-width="2"/>
+    <circle cx="${rx + 16}" cy="${calY + 144}" r="3.5" fill="${p.coral}"/>
+    <circle cx="${rx + rw - 16}" cy="${calY + 144}" r="4.5" fill="${accent}"/>
+    <text x="${rx + 14}" y="${calY + 160}" fill="${p.text3}" font-size="9.5">${MONTH_SHORT[now.getMonth()]} ${now.getDate()}</text>
+    <text x="${rx + rw - 14}" y="${calY + 160}" text-anchor="end" fill="${accent}" font-size="9.5" font-weight="600">${MONTH_SHORT[month]} ${targetDay}</text>
     ${loadLine}
   `;
 
-  return svgWrap(W, H, p, top + grid + rightPanel);
+  const footText = input.isAllDay
+    ? "⌥←/→ ±1d · ⌥↑/↓ ±1wk · ↵ Save"
+    : hasConflict
+      ? "↵ Inspect Day Conflict · ⌘S Snap Free · ⌥←/→ ±1d · ⌘↵ Save"
+      : "↵ Day View · ⌥←/→ ±1d · ⌥↑/↓ ±1wk · ⌘↵ Save";
+  const footer = `
+    <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+    <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+  `;
+
+  return svgWrap(W, H, p, top + grid + rightPanel + footer);
 }
 
 function renderMultiDaySvg(input: VizInput, p: Palette, conflicts: ConflictAnalysis): string {
@@ -1923,7 +2287,7 @@ function renderCrossMonthSvg(input: VizInput, p: Palette, now: Date): string {
 
 function renderFarOutSvg(input: VizInput, p: Palette, now: Date, conflicts: ConflictAnalysis): string {
   const W = 560;
-  const H = 304;
+  const H = 326;
   const hasConflict = !input.isAllDay && conflicts.overlappingTimed.length > 0;
   const accent = hasConflict ? p.amber : p.blue;
   const accentSoft = hasConflict ? p.amberSoft : p.blueSoft;
@@ -1946,7 +2310,7 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date, conflicts: Conf
 
   // 12-month horizon strip starting at current month
   const sx = 4;
-  const sy = 66;
+  const sy = 62;
   const sw = W - 8;
   const gap = 4;
   const mw = (sw - gap * 11) / 12;
@@ -1969,41 +2333,56 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date, conflicts: Conf
     const tc = isTarget ? "#ffffff" : isNow ? p.coral : p.text2;
 
     strip += `
-      <rect x="${x}" y="${sy}" width="${mw}" height="32" rx="7" fill="${fill}" fill-opacity="${isBetween ? 0.45 : 1}" stroke="${brd}"/>
-      <text x="${x + mw / 2}" y="${sy + 15}" text-anchor="middle" fill="${tc}" font-size="9.5" font-weight="650">${MONTH_SHORT[d.getMonth()]}</text>
-      <text x="${x + mw / 2}" y="${sy + 26}" text-anchor="middle" fill="${isTarget ? "rgba(255,255,255,0.85)" : p.text3}" font-size="8">${showYr ? `'${String(d.getFullYear()).slice(2)}` : ""}</text>
+      <rect x="${x.toFixed(1)}" y="${sy}" width="${mw.toFixed(1)}" height="32" rx="7" fill="${fill}" fill-opacity="${isBetween ? 0.45 : 1}" stroke="${brd}"/>
+      <text x="${(x + mw / 2).toFixed(1)}" y="${sy + 15}" text-anchor="middle" fill="${tc}" font-size="9.5" font-weight="650">${MONTH_SHORT[d.getMonth()]}</text>
+      <text x="${(x + mw / 2).toFixed(1)}" y="${sy + 26}" text-anchor="middle" fill="${isTarget ? "rgba(255,255,255,0.85)" : p.text3}" font-size="8">${showYr ? `'${String(d.getFullYear()).slice(2)}` : ""}</text>
     `;
   }
 
   const year = input.startDate.getFullYear();
   const month = input.startDate.getMonth();
   const targetDay = input.startDate.getDate();
-  const calX = 4;
-  const calY = 114;
-  const calW = 328;
-  const cells = getMonthCells(year, month);
-  const rows = cells.length / 7;
-  const cellW = calW / 7;
-  const cellH = rows > 5 ? 22 : 26;
+  const targetKey = formatLocalDateOnly(input.startDate);
+  const geom = getMonthGridGeometry(year, month, "far");
+  const { cells, calX, calY, cellW, cellCenter } = geom;
+
+  const ms = input.monthSlide ?? null;
+  const sameMonthSlide = Boolean(ms && ms.crossMonthDir === 0 && ms.slideT < 0.999);
+  const toIdx = cells.findIndex((c) => c.dateKey === targetKey);
+  const fromIdx = sameMonthSlide ? cells.findIndex((c) => c.dateKey === ms!.fromDayKey) : -1;
+  const hasPillSlide = sameMonthSlide && toIdx >= 0 && fromIdx >= 0 && toIdx !== fromIdx;
 
   let grid = `<text x="${calX}" y="${calY + 12}" fill="${p.text}" font-size="12.5" font-weight="650">${MONTH_NAMES[month]} ${year}</text>`;
   ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
-    grid += `<text x="${calX + i * cellW + cellW / 2}" y="${calY + 30}" text-anchor="middle" fill="${p.text3}" font-size="9.5" font-weight="600">${d}</text>`;
+    grid += `<text x="${calX + i * cellW + cellW / 2}" y="${calY + 28}" text-anchor="middle" fill="${p.text3}" font-size="9.5" font-weight="600">${d}</text>`;
   });
 
   cells.forEach((c, idx) => {
-    const col = idx % 7;
-    const row = Math.floor(idx / 7);
-    const cx = calX + col * cellW + cellW / 2;
-    const cy = calY + 38 + row * cellH + cellH / 2;
+    const { cx, cy } = cellCenter(idx);
     const isTarget = c.inMonth && c.day === targetDay;
-    if (isTarget) {
-      grid += `<rect x="${cx - 14}" y="${cy - 10}" width="28" height="20" rx="7" fill="${accent}"/>`;
-      grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${c.day}</text>`;
+    if (isTarget && !hasPillSlide) {
+      grid += `<rect x="${(cx - 14).toFixed(1)}" y="${(cy - 10).toFixed(1)}" width="28" height="20" rx="7" fill="${accent}"/>`;
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${c.day}</text>`;
     } else {
-      grid += `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.25}" font-size="11">${c.day}</text>`;
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.25}" font-size="11">${c.day}</text>`;
     }
   });
+
+  if (hasPillSlide) {
+    const fromC = cellCenter(fromIdx);
+    const toC = cellCenter(toIdx);
+    const t = clamp01(ms!.slideT);
+    const px = fromC.cx + (toC.cx - fromC.cx) * t;
+    const py = fromC.cy + (toC.cy - fromC.cy) * t;
+    grid += `<rect x="${(px - 14).toFixed(1)}" y="${(py - 10).toFixed(1)}" width="28" height="20" rx="7" fill="${accent}"/>`;
+    grid += `<text x="${px.toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${t < 0.45 ? cells[fromIdx].day : targetDay}</text>`;
+  }
+
+  if (ms && ms.crossMonthDir !== 0 && ms.slideT < 0.999) {
+    const dx = ms.crossMonthDir * 28 * (1 - clamp01(ms.slideT));
+    const op = 0.35 + 0.65 * clamp01(ms.slideT);
+    grid = `<g transform="translate(${dx.toFixed(1)}, 0)" opacity="${op.toFixed(3)}">${grid}</g>`;
+  }
 
   const rx = 348;
   const rw = W - rx - 4;
@@ -2015,27 +2394,853 @@ function renderFarOutSvg(input: VizInput, p: Palette, now: Date, conflicts: Conf
   const primaryConflict = conflicts.overlappingTimed[0];
   const footerMeta = hasConflict
     ? `
-    <text x="${rx + 14}" y="${calY + 128}" fill="${p.amber}" font-size="9.5" font-weight="650" letter-spacing="0.4">CONFLICT</text>
-    <text x="${rx + 14}" y="${calY + 144}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
+    <text x="${rx + 14}" y="${calY + 136}" fill="${p.amber}" font-size="9.5" font-weight="650" letter-spacing="0.4">CONFLICT</text>
+    <text x="${rx + 14}" y="${calY + 152}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
       conflicts.overlappingTimed.length === 1
         ? `Overlaps ${truncateVisual(primaryConflict.event.title, 15)}`
         : `${conflicts.overlappingTimed.length} overlapping events`,
     )}</text>`
     : `
-    <text x="${rx + 14}" y="${calY + 128}" fill="${p.text3}" font-size="10.5">Time:</text>
-    <text x="${rx + 14}" y="${calY + 144}" fill="${p.text2}" font-size="10.5" font-weight="550">${escapeXml(timeLine)}</text>`;
+    <text x="${rx + 14}" y="${calY + 136}" fill="${p.text3}" font-size="10.5">Time:</text>
+    <text x="${rx + 14}" y="${calY + 152}" fill="${p.text2}" font-size="10.5" font-weight="550">${escapeXml(timeLine)}</text>`;
 
   const guard = `
-    <rect x="${rx}" y="${calY + 2}" width="${rw}" height="156" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+    <rect x="${rx}" y="${calY + 2}" width="${rw}" height="170" rx="12" fill="${p.surface}" stroke="${p.border}"/>
     <text x="${rx + 14}" y="${calY + 24}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">${yrHeader}</text>
-    <text x="${rx + 14}" y="${calY + 52}" fill="${accent}" font-size="26" font-weight="750" letter-spacing="-0.8">${year}</text>
-    <text x="${rx + 14}" y="${calY + 72}" fill="${p.text}" font-size="12" font-weight="600">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
-    <text x="${rx + 14}" y="${calY + 90}" fill="${p.text2}" font-size="11">${deltaDays >= 0 ? `${deltaDays} days from today` : `${Math.abs(deltaDays)} days ago`}</text>
-    <line x1="${rx + 14}" y1="${calY + 108}" x2="${rx + rw - 14}" y2="${calY + 108}" stroke="${p.gridLine}"/>
+    <text x="${rx + 14}" y="${calY + 54}" fill="${accent}" font-size="26" font-weight="750" letter-spacing="-0.8">${year}</text>
+    <text x="${rx + 14}" y="${calY + 76}" fill="${p.text}" font-size="12" font-weight="600">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
+    <text x="${rx + 14}" y="${calY + 95}" fill="${p.text2}" font-size="11">${deltaDays >= 0 ? `${deltaDays} days from today` : `${Math.abs(deltaDays)} days ago`}</text>
+    <line x1="${rx + 14}" y1="${calY + 114}" x2="${rx + rw - 14}" y2="${calY + 114}" stroke="${p.gridLine}"/>
     ${footerMeta}
   `;
 
-  return svgWrap(W, H, p, top + strip + grid + guard);
+  const footText = input.isAllDay
+    ? "⌥←/→ ±1d · ⌥↑/↓ ±1wk · ↵ Save"
+    : hasConflict
+      ? "↵ Inspect Day Conflict · ⌘S Snap Free · ⌥←/→ ±1d · ⌘↵ Save"
+      : "↵ Day View · ⌥←/→ ±1d · ⌥↑/↓ ±1wk · ⌘↵ Save";
+  const footer = `
+    <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+    <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+  `;
+
+  return svgWrap(W, H, p, top + strip + grid + guard + footer);
+}
+
+/**
+ * Spatial Week (timed or all-day) <-> Target Month camera zoom morph (560x326).
+ * Keeps the target event card/pill continuously visible and anchored while zooming
+ * between the 7-day rolling week grid and the full Month calendar + summary card.
+ */
+function renderWeekMonthMorphSvg(
+  input: VizInput,
+  p: Palette,
+  now: Date,
+  dayEventCount: number,
+  conflicts: ConflictAnalysis,
+  morph: WeekMonthMorphTransition,
+): string {
+  const W = 560;
+  const H = 326;
+  const morphT = clamp01(morph.morphT);
+  const slideT = clamp01(morph.slideT);
+
+  const weekAccent = morph.weekMode === "allday" ? p.coral : p.blue;
+  const weekAccentSoft = morph.weekMode === "allday" ? p.coralSoft : p.blueSoft;
+  const weekAccentBorder = morph.weekMode === "allday" ? p.coralBorder : p.blueBorder;
+
+  const monthAccent = morph.monthSideConflict ? p.amber : p.indigo;
+  const monthAccentSoft = morph.monthSideConflict ? p.amberSoft : p.indigoSoft;
+  const monthAccentBorder = morph.monthSideConflict ? p.amberBorder : p.indigoBorder;
+
+  const accent = lerpColor(weekAccent, monthAccent, morphT);
+  const accentSoft = lerpColor(weekAccentSoft, monthAccentSoft, morphT);
+  const accentBorder = lerpColor(weekAccentBorder, monthAccentBorder, morphT);
+
+  const badge =
+    morph.monthSideConflict && morphT >= 0.5 && morph.overlapLabel
+      ? morph.overlapLabel
+      : formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
+
+  const top = svgTopBar(
+    W,
+    p,
+    input.title,
+    formatSubtitle(input.startDate, input.endDate, input.isAllDay, input.calendarTitle),
+    badge,
+    accent,
+    accentSoft,
+    accentBorder,
+  );
+
+  // Month-side geometry (using the month-side date so the calendar always shows the target month)
+  const monthDate = parseDateInput(morph.monthDayKey, true);
+  const mYear = monthDate.getFullYear();
+  const mMonth = monthDate.getMonth();
+  const monthGeom = getMonthGridGeometry(mYear, mMonth, "month");
+  const { cells, calX, calY, calW, cellW, cellH, cellCenter } = monthGeom;
+  const todayKey = formatLocalDateOnly(now);
+
+  const monthTargetIdx = Math.max(
+    0,
+    cells.findIndex((c) => c.dateKey === morph.monthDayKey),
+  );
+  const monthTargetPos = cellCenter(monthTargetIdx);
+
+  // When returning Month -> Week, if the destination weekDayKey is ALSO in this month grid,
+  // glide the pill cleanly across the month grid to that cell before blooming into Week view!
+  const weekDestInMonthIdx = cells.findIndex((c) => c.dateKey === morph.weekDayKey);
+  const monthAnchorPos =
+    morph.direction === "month-to-week" && weekDestInMonthIdx >= 0
+      ? (() => {
+          const destPos = cellCenter(weekDestInMonthIdx);
+          return {
+            cx: monthTargetPos.cx + (destPos.cx - monthTargetPos.cx) * slideT,
+            cy: monthTargetPos.cy + (destPos.cy - monthTargetPos.cy) * slideT,
+            row: destPos.row,
+            dayNum: slideT < 0.45 ? monthDate.getDate() : parseDateInput(morph.weekDayKey, true).getDate(),
+          };
+        })()
+      : {
+          cx: monthTargetPos.cx,
+          cy: monthTargetPos.cy,
+          row: monthTargetPos.row,
+          dayNum: monthDate.getDate(),
+        };
+
+  // Week-side geometry (anchored on weekDayKey so it matches renderWeekTimedSvg / renderWeekAllDaySvg identically)
+  const weekDate = parseDateInput(morph.weekDayKey, true);
+  const windowOrigin = computeRollingWeekOrigin(weekDate, now);
+  const weekDays = Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(windowOrigin, i);
+    const key = formatLocalDateOnly(d);
+    return {
+      date: d,
+      key,
+      dow: DOW_UPPER[d.getDay()],
+      num: d.getDate(),
+      today: key === todayKey,
+      wknd: d.getDay() === 0 || d.getDay() === 6,
+    };
+  });
+  const weekCol = Math.max(0, Math.min(6, diffCalendarDays(windowOrigin, weekDate)));
+
+  // Compute exact Week card rectangle & Week layer SVG
+  const weekLayerOpacity = clamp01(1 - morphT * 1.45);
+  let weekLayerSvg = "";
+  let weekCardX = 0;
+  let weekCardY = 0;
+  let weekCardW = 68;
+  let weekCardH = 44;
+  let weekCardRx = 6;
+
+  if (morph.weekMode === "timed") {
+    const leftPad = 36;
+    const rightPad = 4;
+    const colW = (W - leftPad - rightPad) / 7;
+    const hdrY = 66;
+    const gridTop = 100;
+    const axis = computeStableTimeAxis(morph.visualStartDate, morph.visualEndDate, input.timeAxis, 8);
+    const winStart = axis.startHour;
+    const winSpan = Math.max(4, axis.endHour - axis.startHour);
+    const rowH = 208 / winSpan;
+    const yAt = (hr: number) => gridTop + (hr - winStart) * rowH;
+
+    const evStartHr = morph.visualStartDate.getHours() + morph.visualStartDate.getMinutes() / 60;
+    const evEndHr = morph.visualEndDate.getHours() + morph.visualEndDate.getMinutes() / 60;
+    const nudgeDelta =
+      morph.direction === "week-to-month" ? Math.sign(diffCalendarDays(weekDate, monthDate)) * 0.25 * slideT : 0;
+    weekCardX = leftPad + (weekCol + nudgeDelta) * colW + 3;
+    weekCardY = Math.max(gridTop, yAt(evStartHr));
+    weekCardW = colW - 6;
+    weekCardH = Math.max(28, Math.min(gridTop + winSpan * rowH - weekCardY, (evEndHr - evStartHr) * rowH));
+    weekCardRx = 6;
+
+    if (weekLayerOpacity > 0.01) {
+      let cols = `<rect x="${(leftPad + weekCol * colW + 2).toFixed(1)}" y="${hdrY - 4}" width="${(colW - 4).toFixed(1)}" height="${H - hdrY - 10}" rx="8" fill="${p.blueSoft}" fill-opacity="0.36"/>`;
+      weekDays.forEach((day, idx) => {
+        const x = leftPad + idx * colW;
+        const isTarget = idx === weekCol;
+        if (!isTarget && day.wknd) {
+          cols += `<rect x="${(x + 2).toFixed(1)}" y="${gridTop}" width="${(colW - 4).toFixed(1)}" height="${H - gridTop - 14}" rx="6" fill="${p.weekendBg}"/>`;
+        }
+        cols += `<text x="${(x + colW / 2).toFixed(1)}" y="${hdrY + 8}" text-anchor="middle" fill="${isTarget ? p.blue : p.text3}" font-size="9.5" font-weight="650">${day.dow}</text>`;
+        if (isTarget) {
+          cols += `<circle cx="${(x + colW / 2).toFixed(1)}" cy="${hdrY + 22}" r="10" fill="${p.blue}"/>`;
+          cols += `<text x="${(x + colW / 2).toFixed(1)}" y="${hdrY + 26}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">${day.num}</text>`;
+        } else if (day.today) {
+          cols += `<circle cx="${(x + colW / 2).toFixed(1)}" cy="${hdrY + 22}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+          cols += `<text x="${(x + colW / 2).toFixed(1)}" y="${hdrY + 26}" text-anchor="middle" fill="${p.coral}" font-size="11" font-weight="700">${day.num}</text>`;
+        } else {
+          cols += `<text x="${(x + colW / 2).toFixed(1)}" y="${hdrY + 26}" text-anchor="middle" fill="${p.text2}" font-size="11.5" font-weight="550">${day.num}</text>`;
+        }
+        if (idx > 0) {
+          cols += `<line x1="${x.toFixed(1)}" y1="${gridTop}" x2="${x.toFixed(1)}" y2="${H - 14}" stroke="${p.gridLineSoft}"/>`;
+        }
+      });
+
+      let hours = "";
+      for (let i = 0; i <= winSpan; i++) {
+        const hr = winStart + i;
+        const y = gridTop + i * rowH;
+        const lbl = hr === 0 ? "12a" : hr < 12 ? `${hr}a` : hr === 12 ? "12p" : hr === 24 ? "12a" : `${hr - 12}p`;
+        hours += `<text x="${leftPad - 8}" y="${y + 4}" text-anchor="end" fill="${p.text3}" font-size="9.5">${lbl}</text>`;
+        hours += `<line x1="${leftPad}" y1="${y}" x2="${W - rightPad}" y2="${y}" stroke="${p.gridLineSoft}"/>`;
+      }
+
+      let ghosts = "";
+      for (const ev of input.existingEvents) {
+        if (ev.isAllDay) continue;
+        const s = parseDateInput(ev.startDate, false);
+        const e = parseDateInput(ev.endDate, false);
+        const colIdx = weekDays.findIndex((d) => d.key === formatLocalDateOnly(s));
+        if (colIdx === -1) continue;
+        const sHr = s.getHours() + s.getMinutes() / 60;
+        const eHr = e.getHours() + e.getMinutes() / 60;
+        if (eHr <= winStart || sHr >= winStart + winSpan) continue;
+        const y1 = Math.max(gridTop, yAt(sHr)) + 1;
+        const y2 = Math.min(gridTop + winSpan * rowH, yAt(eHr)) - 1;
+        const h = Math.max(16, y2 - y1);
+        const x = leftPad + colIdx * colW + 4;
+        ghosts += `<rect x="${x.toFixed(1)}" y="${y1.toFixed(1)}" width="${(colW - 8).toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="${p.ghostBg}" stroke="${p.ghostBorder}"/>`;
+      }
+
+      const targetBandY = calY + 42 + monthAnchorPos.row * cellH + cellH / 2;
+      const sx = 1 + (calW / (W - leftPad - rightPad) - 1) * morphT;
+      const sy = 1 + (0.28 - 1) * morphT;
+      const pivotX = weekCardX + weekCardW / 2;
+      const pivotY = weekCardY + weekCardH / 2;
+      const destX = monthAnchorPos.cx;
+      const destY = targetBandY;
+      const tx = (destX - pivotX) * morphT;
+      const ty = (destY - pivotY) * morphT;
+      weekLayerSvg = `<g opacity="${weekLayerOpacity.toFixed(3)}" transform="translate(${(pivotX + tx).toFixed(1)}, ${(pivotY + ty).toFixed(1)}) scale(${sx.toFixed(3)}, ${sy.toFixed(3)}) translate(${(-pivotX).toFixed(1)}, ${(-pivotY).toFixed(1)})">${cols}${hours}${ghosts}</g>`;
+    }
+  } else {
+    const pad = 4;
+    const gap = 8;
+    const cardW = (W - pad * 2 - gap * 6) / 7;
+    const cardY = 74;
+    const cardH = 198;
+    weekCardX = pad + weekCol * (cardW + gap);
+    weekCardY = cardY;
+    weekCardW = cardW;
+    weekCardH = cardH;
+    weekCardRx = 12;
+
+    if (weekLayerOpacity > 0.01) {
+      let cards = "";
+      weekDays.forEach((day, idx) => {
+        if (idx === weekCol) return;
+        const x = pad + idx * (cardW + gap);
+        const bg = day.today ? p.surface2 : p.surface;
+        const brd = day.today ? p.todayRing : p.border;
+        cards += `
+          <rect x="${x.toFixed(1)}" y="${cardY}" width="${cardW.toFixed(1)}" height="${cardH}" rx="12" fill="${bg}" stroke="${brd}"/>
+          <text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 30}" text-anchor="middle" fill="${p.text3}" font-size="10" font-weight="650">${day.dow}</text>
+          <text x="${(x + cardW / 2).toFixed(1)}" y="${cardY + 72}" text-anchor="middle" fill="${p.text2}" font-size="24" font-weight="700">${day.num}</text>
+        `;
+      });
+      const sx = 1 + (calW / (W - 8) - 1) * morphT;
+      const sy = 1 + (0.28 - 1) * morphT;
+      const pivotX = weekCardX + weekCardW / 2;
+      const pivotY = weekCardY + weekCardH / 2;
+      const tx = (monthAnchorPos.cx - pivotX) * morphT;
+      const ty = (monthAnchorPos.cy - pivotY) * morphT;
+      weekLayerSvg = `<g opacity="${weekLayerOpacity.toFixed(3)}" transform="translate(${(pivotX + tx).toFixed(1)}, ${(pivotY + ty).toFixed(1)}) scale(${sx.toFixed(3)}, ${sy.toFixed(3)}) translate(${(-pivotX).toFixed(1)}, ${(-pivotY).toFixed(1)})">${cards}</g>`;
+    }
+  }
+
+  // Month grid layer zooming smoothly around monthAnchorPos
+  const monthGridOpacity = clamp01((morphT - 0.1) / 0.65);
+  let monthLayerSvg = "";
+  if (monthGridOpacity > 0.01) {
+    const mScale = 1 + (1 - morphT) * 0.42;
+    let grid = `<text x="${calX}" y="${calY + 14}" fill="${p.text}" font-size="13" font-weight="650">${MONTH_NAMES[mMonth]} ${mYear}</text>`;
+    ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
+      grid += `<text x="${(calX + i * cellW + cellW / 2).toFixed(1)}" y="${calY + 34}" text-anchor="middle" fill="${p.text3}" font-size="10" font-weight="600">${d}</text>`;
+    });
+    cells.forEach((c, idx) => {
+      const { cx, cy } = cellCenter(idx);
+      const isToday = c.dateKey === todayKey;
+      if (isToday) {
+        grid += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+      }
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="${isToday ? p.coral : c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.3}" font-size="11.5" font-weight="${isToday ? 700 : 500}">${c.day}</text>`;
+      if (c.inMonth && countEventsOnDay(c.dateKey, input.existingEvents) > 0) {
+        grid += `<circle cx="${cx.toFixed(1)}" cy="${(cy + 10).toFixed(1)}" r="1.7" fill="${p.text3}" fill-opacity="0.7"/>`;
+      }
+    });
+    monthLayerSvg = `<g opacity="${monthGridOpacity.toFixed(3)}" transform="translate(${monthAnchorPos.cx.toFixed(1)}, ${monthAnchorPos.cy.toFixed(1)}) scale(${mScale.toFixed(3)}) translate(${(-monthAnchorPos.cx).toFixed(1)}, ${(-monthAnchorPos.cy).toFixed(1)})">${grid}</g>`;
+  }
+
+  // Right summary panel gliding in from right (or out to right when going Month -> Week)
+  const panelT = easeOutCubic(clamp01((morphT - 0.32) / 0.68));
+  let rightPanelSvg = "";
+  if (panelT > 0.01) {
+    const rx = 362;
+    const rw = W - rx - 4;
+    const panelDx = 26 * (1 - panelT);
+    const deltaDays = diffCalendarDays(now, monthDate);
+    const weeksAway = Math.max(1, Math.round(Math.abs(deltaDays) / 7));
+    const distText =
+      deltaDays >= 0
+        ? `${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today`
+        : `${Math.abs(deltaDays)} days ago`;
+    const timeText = input.isAllDay
+      ? "All-day event"
+      : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
+    const primaryConflict = conflicts.overlappingTimed[0];
+    const loadLine =
+      morph.monthSideConflict && primaryConflict
+        ? `
+      <circle cx="${rx + 18}" cy="${calY + 188}" r="3.2" fill="${p.amber}"/>
+      <text x="${rx + 26}" y="${calY + 192}" fill="${p.amber}" font-size="10.5" font-weight="600">${escapeXml(
+        conflicts.overlappingTimed.length === 1
+          ? `Overlaps ${truncateVisual(primaryConflict.event.title, 15)}`
+          : `${conflicts.overlappingTimed.length} overlapping events`,
+      )}</text>`
+        : `<text x="${rx + 14}" y="${calY + 192}" fill="${p.text2}" font-size="10.5">${escapeXml(
+            dayEventCount > 0
+              ? `${dayEventCount} other ${dayEventCount === 1 ? "event" : "events"} that day`
+              : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`,
+          )}</text>`;
+
+    rightPanelSvg = `
+      <g opacity="${panelT.toFixed(3)}" transform="translate(${panelDx.toFixed(1)}, 0)">
+        <rect x="${rx}" y="${calY + 4}" width="${rw}" height="212" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+        <text x="${rx + 14}" y="${calY + 28}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
+        <text x="${rx + 14}" y="${calY + 52}" fill="${p.text}" font-size="17.5" font-weight="700">${DOW_SHORT[monthDate.getDay()]}, ${MONTH_SHORT[mMonth]} ${monthDate.getDate()}</text>
+        <text x="${rx + 14}" y="${calY + 70}" fill="${monthAccent}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
+        <line x1="${rx + 14}" y1="${calY + 88}" x2="${rx + rw - 14}" y2="${calY + 88}" stroke="${p.gridLine}"/>
+        <text x="${rx + 14}" y="${calY + 110}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">DISTANCE</text>
+        <text x="${rx + 14}" y="${calY + 128}" fill="${p.text2}" font-size="11.5">${escapeXml(distText)}</text>
+        <line x1="${rx + 14}" y1="${calY + 144}" x2="${rx + rw - 14}" y2="${calY + 144}" stroke="${p.gridLine}" stroke-width="2"/>
+        <circle cx="${rx + 16}" cy="${calY + 144}" r="3.5" fill="${p.coral}"/>
+        <circle cx="${rx + rw - 16}" cy="${calY + 144}" r="4.5" fill="${monthAccent}"/>
+        <text x="${rx + 14}" y="${calY + 160}" fill="${p.text3}" font-size="9.5">${MONTH_SHORT[now.getMonth()]} ${now.getDate()}</text>
+        <text x="${rx + rw - 14}" y="${calY + 160}" text-anchor="end" fill="${monthAccent}" font-size="9.5" font-weight="600">${MONTH_SHORT[mMonth]} ${monthDate.getDate()}</text>
+        ${loadLine}
+      </g>
+    `;
+  }
+
+  // Hero Element: Continuous morph from Week event card <-> Month target date pill!
+  const pillX = monthAnchorPos.cx - 15;
+  const pillY = monthAnchorPos.cy - 11;
+  const pillW = 30;
+  const pillH = 22;
+  const hx = weekCardX + (pillX - weekCardX) * morphT;
+  const hy = weekCardY + (pillY - weekCardY) * morphT;
+  const hw = weekCardW + (pillW - weekCardW) * morphT;
+  const hh = weekCardH + (pillH - weekCardH) * morphT;
+  const hrx = weekCardRx + (7 - weekCardRx) * morphT;
+
+  const heroFill =
+    morph.weekMode === "allday" ? lerpColor(p.coralSoft, monthAccent, morphT) : lerpColor(p.blue, monthAccent, morphT);
+  const heroStroke =
+    morph.weekMode === "allday"
+      ? lerpColor(p.coralBorder, monthAccent, morphT)
+      : lerpColor(p.blue, monthAccent, morphT);
+  const weekLblOp = clamp01((0.48 - morphT) / 0.24);
+  const pillLblOp = clamp01((morphT - 0.45) / 0.28);
+
+  let heroSvg = `
+    <rect x="${hx.toFixed(1)}" y="${hy.toFixed(1)}" width="${hw.toFixed(1)}" height="${hh.toFixed(1)}" rx="${hrx.toFixed(1)}" fill="${heroFill}" stroke="${heroStroke}" stroke-width="${morph.weekMode === "allday" ? (1.6 - 0.6 * morphT).toFixed(1) : "0.5"}"/>
+  `;
+  if (weekLblOp > 0.01) {
+    if (morph.weekMode === "timed") {
+      heroSvg += `
+        <g opacity="${weekLblOp.toFixed(3)}">
+          <text x="${(hx + 6).toFixed(1)}" y="${(hy + 13).toFixed(1)}" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(truncate(input.title, 8))}</text>
+          <text x="${(hx + 6).toFixed(1)}" y="${(hy + 24).toFixed(1)}" fill="rgba(255,255,255,0.9)" font-size="8.2">${formatCompactTime(morph.visualStartDate)}</text>
+        </g>
+      `;
+    } else {
+      heroSvg += `
+        <g opacity="${weekLblOp.toFixed(3)}">
+          <text x="${(hx + hw / 2).toFixed(1)}" y="${(hy + 30).toFixed(1)}" text-anchor="middle" fill="${p.coral}" font-size="10" font-weight="650">${DOW_UPPER[weekDate.getDay()]}</text>
+          <text x="${(hx + hw / 2).toFixed(1)}" y="${(hy + 72).toFixed(1)}" text-anchor="middle" fill="${p.text}" font-size="24" font-weight="700">${weekDate.getDate()}</text>
+        </g>
+      `;
+    }
+  }
+  if (pillLblOp > 0.01) {
+    heroSvg += `<text x="${(hx + hw / 2).toFixed(1)}" y="${(hy + hh / 2 + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" fill-opacity="${pillLblOp.toFixed(3)}" font-size="12" font-weight="700">${monthAnchorPos.dayNum}</text>`;
+  }
+
+  // Footer smoothly fades in for Month view (and stays steady for All-day Week <-> Month)
+  const footerOpacity = morph.weekMode === "allday" ? 1 : clamp01((morphT - 0.45) / 0.55);
+  const footText = input.isAllDay
+    ? "⌥←/→ ±1d · ⌥↑/↓ ±1wk · ↵ Save"
+    : morph.monthSideConflict
+      ? "↵ Inspect Day Conflict · ⌘S Snap Free · ⌥←/→ ±1d · ⌘↵ Save"
+      : "↵ Day View · ⌥←/→ ±1d · ⌥↑/↓ ±1wk · ⌘↵ Save";
+  const footerSvg =
+    footerOpacity > 0.01
+      ? `
+    <g opacity="${footerOpacity.toFixed(3)}">
+      <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+      <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+      <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+    </g>
+  `
+      : "";
+
+  const defs = `<defs><clipPath id="wm-chart-clip"><rect x="0" y="54" width="${W}" height="${H - 54}"/></clipPath></defs>`;
+  const clipped = `<g clip-path="url(#wm-chart-clip)">${weekLayerSvg}${monthLayerSvg}${rightPanelSvg}${heroSvg}</g>`;
+
+  return svgWrap(W, H, p, defs + top + clipped + footerSvg);
+}
+
+/**
+ * Spatial Month/Far <-> Single-Day Timeline camera zoom (560x326).
+ * Zooms directly into or out of the target day cell on the Month/Far calendar
+ * while morphing the date pill continuously into the Day Timeline event card.
+ */
+function renderMonthDayZoomSvg(
+  input: VizInput,
+  p: Palette,
+  now: Date,
+  dayEventCount: number,
+  conflicts: ConflictAnalysis,
+  zoom: MonthDayZoomTransition,
+): string {
+  const W = 560;
+  const H = 326;
+  const zoomT = clamp01(zoom.zoomT);
+
+  const monthBaseAccent = zoom.daySideConflict ? p.amber : zoom.monthVariant === "far" ? p.blue : p.indigo;
+  const monthBaseSoft = zoom.daySideConflict ? p.amberSoft : zoom.monthVariant === "far" ? p.blueSoft : p.indigoSoft;
+  const monthBaseBorder = zoom.daySideConflict
+    ? p.amberBorder
+    : zoom.monthVariant === "far"
+      ? p.blueBorder
+      : p.indigoBorder;
+
+  const dayAccent = zoom.daySideConflict ? p.amber : p.emerald;
+  const dayAccentSoft = zoom.daySideConflict ? p.amberSoft : p.emeraldSoft;
+  const dayAccentBorder = zoom.daySideConflict ? p.amberBorder : p.emeraldBorder;
+
+  const accent = lerpColor(monthBaseAccent, dayAccent, zoomT);
+  const accentSoft = lerpColor(monthBaseSoft, dayAccentSoft, zoomT);
+  const accentBorder = lerpColor(monthBaseBorder, dayAccentBorder, zoomT);
+
+  const badge =
+    zoom.daySideConflict && zoom.overlapLabel
+      ? zoom.overlapLabel
+      : formatRelativeBadge(input.startDate, input.endDate, false, now);
+
+  const top = svgTopBar(
+    W,
+    p,
+    input.title,
+    formatSubtitle(input.startDate, input.endDate, false, input.calendarTitle),
+    badge,
+    accent,
+    accentSoft,
+    accentBorder,
+  );
+
+  // Month-side cell geometry
+  const monthDate = parseDateInput(zoom.monthDayKey, true);
+  const mYear = monthDate.getFullYear();
+  const mMonth = monthDate.getMonth();
+  const mGeom = getMonthGridGeometry(mYear, mMonth, zoom.monthVariant);
+  const { cells, calX, calY, cellW, cellCenter } = mGeom;
+  const todayKey = formatLocalDateOnly(now);
+
+  const monthIdx = Math.max(
+    0,
+    cells.findIndex((c) => c.dateKey === zoom.monthDayKey),
+  );
+  const cellPos = cellCenter(monthIdx);
+  const pillW = zoom.monthVariant === "far" ? 28 : 30;
+  const pillH = zoom.monthVariant === "far" ? 20 : 22;
+  const pillX = cellPos.cx - pillW / 2;
+  const pillY = cellPos.cy - pillH / 2;
+
+  // Month layer zooming IN around cellPos and fading out
+  const monthOpacity = clamp01(1 - zoomT * 1.65);
+  let monthLayerSvg = "";
+  if (monthOpacity > 0.01) {
+    const mScale = 1 + zoomT * 0.65;
+    let strip = "";
+    if (zoom.monthVariant === "far") {
+      const sx = 4;
+      const sy = 62;
+      const sw = W - 8;
+      const gap = 4;
+      const mw = (sw - gap * 11) / 12;
+      const targetYm = mYear * 12 + mMonth;
+      const nowYm = now.getFullYear() * 12 + now.getMonth();
+      for (let i = 0; i < 12; i++) {
+        const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+        const ym = d.getFullYear() * 12 + d.getMonth();
+        const isNow = i === 0;
+        const isTarget = ym === targetYm;
+        const isBetween = ym > nowYm && ym < targetYm;
+        const x = sx + i * (mw + gap);
+        const fill = isTarget ? monthBaseAccent : isNow ? p.todayBg : isBetween ? monthBaseSoft : p.surface;
+        const brd = isTarget ? monthBaseAccent : isNow ? p.todayRing : p.border;
+        strip += `<rect x="${x.toFixed(1)}" y="${sy}" width="${mw.toFixed(1)}" height="32" rx="7" fill="${fill}" fill-opacity="${isBetween ? 0.45 : 1}" stroke="${brd}"/>`;
+        strip += `<text x="${(x + mw / 2).toFixed(1)}" y="${sy + 15}" text-anchor="middle" fill="${isTarget ? "#ffffff" : isNow ? p.coral : p.text2}" font-size="9.5" font-weight="650">${MONTH_SHORT[d.getMonth()]}</text>`;
+      }
+    }
+
+    let grid = `<text x="${calX}" y="${calY + (zoom.monthVariant === "far" ? 12 : 14)}" fill="${p.text}" font-size="13" font-weight="650">${MONTH_NAMES[mMonth]} ${mYear}</text>`;
+    ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
+      grid += `<text x="${(calX + i * cellW + cellW / 2).toFixed(1)}" y="${calY + (zoom.monthVariant === "far" ? 28 : 34)}" text-anchor="middle" fill="${p.text3}" font-size="10" font-weight="600">${d}</text>`;
+    });
+    cells.forEach((c, idx) => {
+      const { cx, cy } = cellCenter(idx);
+      const isToday = c.dateKey === todayKey;
+      if (isToday && zoom.monthVariant === "month") {
+        grid += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="${p.todayBg}" stroke="${p.todayRing}" stroke-width="1"/>`;
+      }
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="${isToday && zoom.monthVariant === "month" ? p.coral : c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.3}" font-size="11.5" font-weight="${isToday ? 700 : 500}">${c.day}</text>`;
+    });
+
+    const rx = zoom.monthVariant === "far" ? 348 : 362;
+    const rw = W - rx - 4;
+    const panelDx = 26 * zoomT;
+    const panelH = zoom.monthVariant === "far" ? 170 : 212;
+    const panelY = zoom.monthVariant === "far" ? calY + 2 : calY + 4;
+    const rightCard = `<g transform="translate(${panelDx.toFixed(1)}, 0)"><rect x="${rx}" y="${panelY}" width="${rw}" height="${panelH}" rx="12" fill="${p.surface}" stroke="${p.border}"/></g>`;
+
+    monthLayerSvg = `
+      <g opacity="${monthOpacity.toFixed(3)}">
+        ${strip}
+        <g transform="translate(${cellPos.cx.toFixed(1)}, ${cellPos.cy.toFixed(1)}) scale(${mScale.toFixed(3)}) translate(${(-cellPos.cx).toFixed(1)}, ${(-cellPos.cy).toFixed(1)})">${grid}</g>
+        ${rightCard}
+      </g>
+    `;
+  }
+
+  // Day Timeline geometry
+  const axis = computeStableTimeAxis(input.startDate, input.endDate, input.timeAxis, 8);
+  const winStart = axis.startHour;
+  const winEnd = axis.endHour;
+  const winSpan = Math.max(4, winEnd - winStart);
+  const startY = 70;
+  const usableH = 208;
+  const rowH = usableH / winSpan;
+  const yAtHr = (hr: number) => startY + Math.max(0, Math.min(winSpan, hr - winStart)) * rowH;
+  const yAtDate = (d: Date) => yAtHr(d.getHours() + d.getMinutes() / 60);
+
+  const laneX = 64;
+  const laneW = W - laneX - 8;
+  const gap = 8;
+  const halfW = (laneW - gap) / 2;
+
+  const targetCardW = zoom.daySideConflict ? halfW : laneW;
+  const targetCardX = zoom.daySideConflict ? laneX + halfW + gap : laneX;
+  const targetCardY = Math.max(startY, yAtDate(zoom.visualStartDate));
+  const targetCardH = Math.max(26, Math.min(startY + usableH - targetCardY, yAtDate(zoom.visualEndDate) - targetCardY));
+
+  // Day layer expanding cleanly from slight zoom-out (0.86 -> 1.0)
+  const dayOpacity = clamp01((zoomT - 0.16) / 0.65);
+  let dayLayerSvg = "";
+  const splitKeys = new Set(zoom.splitEventKeys);
+  if (dayOpacity > 0.01) {
+    let lines = "";
+    const step = winSpan > 9 ? 2 : 1;
+    for (let hr = winStart; hr <= winEnd; hr += step) {
+      const y = yAtHr(hr);
+      const lbl = hr === 0 || hr === 24 ? "12 AM" : hr < 12 ? `${hr} AM` : hr === 12 ? "12 PM" : `${hr - 12} PM`;
+      lines += `<text x="44" y="${y + 4}" text-anchor="end" fill="${p.text3}" font-size="10.5">${lbl}</text>`;
+      lines += `<line x1="56" y1="${y}" x2="${W - 4}" y2="${y}" stroke="${p.gridLineSoft}"/>`;
+    }
+
+    let existingSvg = "";
+    for (const ev of input.existingEvents) {
+      if (ev.isAllDay) continue;
+      const s = parseDateInput(ev.startDate, false);
+      const e = parseDateInput(ev.endDate, false);
+      if (formatLocalDateOnly(s) !== zoom.dayKey) continue;
+      const sHr = s.getHours() + s.getMinutes() / 60;
+      const eHr = e.getHours() + e.getMinutes() / 60;
+      if (eHr <= winStart || sHr >= winEnd) continue;
+      const y1 = Math.max(startY, yAtHr(sHr));
+      const rawH = Math.min(startY + usableH, yAtHr(eHr)) - y1;
+      const h = Math.max(26, Math.min(startY + usableH - y1, rawH));
+      const isSplit = zoom.daySideConflict && splitKeys.has(getExistingEventKey(ev));
+      const w = isSplit ? halfW : laneW;
+      const exTime = `${formatCompactTime(s)}–${formatCompactTime(e)}`;
+      const budget = Math.max(8, Math.floor((w - 34) / 7.2 - exTime.length * 0.9));
+      existingSvg += `
+        <rect x="${laneX}" y="${y1.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="8" fill="${p.ghostBg}" stroke="${p.ghostBorder}" stroke-width="1.2"/>
+        <circle cx="${laneX + 13}" cy="${(y1 + h / 2).toFixed(1)}" r="3.5" fill="${p.text3}"/>
+        <text x="${laneX + 23}" y="${(y1 + h / 2 + 4).toFixed(1)}" fill="${p.text2}" font-size="11.2" font-weight="600">${escapeXml(truncateVisual(ev.title, budget))}</text>
+        <text x="${(laneX + w - 10).toFixed(1)}" y="${(y1 + h / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${p.text3}" font-size="9.8">${exTime}</text>
+      `;
+    }
+
+    let nowLine = "";
+    const nowHr = now.getHours() + now.getMinutes() / 60;
+    if (zoom.dayKey === todayKey && nowHr >= winStart && nowHr <= winEnd) {
+      const yNow = yAtHr(nowHr);
+      const nowLbl = `NOW ${formatCompactTime(now)}`;
+      nowLine = `
+        <line x1="56" y1="${yNow.toFixed(1)}" x2="${W - 4}" y2="${yNow.toFixed(1)}" stroke="${p.coral}" stroke-width="1.5"/>
+        <circle cx="56" cy="${yNow.toFixed(1)}" r="3.5" fill="${p.coral}"/>
+        <rect x="${W - 76}" y="${(yNow - 9).toFixed(1)}" width="72" height="18" rx="9" fill="${p.coral}"/>
+        <text x="${W - 40}" y="${(yNow + 3.5).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">${escapeXml(nowLbl)}</text>
+      `;
+    }
+
+    const dScale = 0.88 + 0.12 * zoomT;
+    const pivotX = targetCardX + targetCardW / 2;
+    const pivotY = targetCardY + targetCardH / 2;
+    dayLayerSvg = `<g opacity="${dayOpacity.toFixed(3)}" transform="translate(${pivotX.toFixed(1)}, ${pivotY.toFixed(1)}) scale(${dScale.toFixed(3)}) translate(${(-pivotX).toFixed(1)}, ${(-pivotY).toFixed(1)})">${lines}${existingSvg}${nowLine}</g>`;
+  }
+
+  // Hero Element: Date pill -> Day Timeline event card
+  const hx = pillX + (targetCardX - pillX) * zoomT;
+  const hy = pillY + (targetCardY - pillY) * zoomT;
+  const hw = pillW + (targetCardW - pillW) * zoomT;
+  const hh = pillH + (targetCardH - pillH) * zoomT;
+  const hrx = 7 + zoomT;
+
+  const heroFill = lerpColor(monthBaseAccent, dayAccentSoft, clamp01(zoomT * 1.35));
+  const heroStroke = lerpColor(monthBaseAccent, dayAccentBorder, clamp01(zoomT * 1.35));
+  const pillLblOp = clamp01((0.42 - zoomT) / 0.25);
+  const dayLblOp = hw >= 130 ? clamp01((zoomT - 0.45) / 0.28) : 0;
+
+  let heroSvg = `
+    <rect x="${hx.toFixed(1)}" y="${hy.toFixed(1)}" width="${hw.toFixed(1)}" height="${hh.toFixed(1)}" rx="${hrx.toFixed(1)}" fill="${heroFill}" stroke="${heroStroke}" stroke-width="${(0.8 + 0.7 * zoomT).toFixed(1)}"/>
+  `;
+  if (pillLblOp > 0.01) {
+    heroSvg += `<text x="${(hx + hw / 2).toFixed(1)}" y="${(hy + hh / 2 + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" fill-opacity="${pillLblOp.toFixed(3)}" font-size="12" font-weight="700">${monthDate.getDate()}</text>`;
+  }
+  if (dayLblOp > 0.01) {
+    const newTime = `${formatCompactTime(input.startDate)}–${formatCompactTime(input.endDate)}`;
+    const durLabel = formatDurationLabel(input.startDate, input.endDate, false);
+    const newTimeCompact = hw >= 360 ? `${newTime} · ${durLabel}` : newTime;
+    const budget = Math.max(8, Math.floor((hw - 34) / 7.2 - newTimeCompact.length * 0.9));
+    heroSvg += `
+      <g opacity="${dayLblOp.toFixed(3)}">
+        <circle cx="${(hx + 13).toFixed(1)}" cy="${(hy + hh / 2).toFixed(1)}" r="3.5" fill="${dayAccent}"/>
+        <text x="${(hx + 23).toFixed(1)}" y="${(hy + hh / 2 + 4).toFixed(1)}" fill="${p.text}" font-size="11.2" font-weight="650">${escapeXml(truncateVisual(input.title, budget))}</text>
+        <text x="${(hx + hw - 10).toFixed(1)}" y="${(hy + hh / 2 + 3.5).toFixed(1)}" text-anchor="end" fill="${dayAccent}" font-size="9.8" font-weight="600">${newTimeCompact}</text>
+      </g>
+    `;
+  }
+
+  // Footer stays steady at y = H - 32 across Month <-> Day!
+  const footText =
+    zoomT >= 0.5
+      ? zoom.daySideConflict
+        ? conflicts.nextFreeStart
+          ? `Next free slot: ${formatShortTime(conflicts.nextFreeStart)} (press ⌘S to snap · ⌥↑/↓ ±30m)`
+          : "Press ⌥↑ / ⌥↓ to shift ±30m · ⌥←/→ ±1d · ↵ save anyway"
+        : dayEventCount === 0
+          ? "Clear · Open day · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+          : "Clear · No conflicts · ⌥↑/↓ ±30m · ⌥←/→ ±1d · ↵ save"
+      : zoom.daySideConflict
+        ? "↵ Inspect Day Conflict · ⌘S Snap Free · ⌥←/→ ±1d · ⌘↵ Save"
+        : "↵ Day View · ⌥←/→ ±1d · ⌥↑/↓ ±1wk · ⌘↵ Save";
+  const footer = `
+    <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+    <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+  `;
+
+  const defs = `<defs><clipPath id="md-chart-clip"><rect x="0" y="54" width="${W}" height="${H - 88}"/></clipPath></defs>`;
+  const clipped = `<g clip-path="url(#md-chart-clip)">${monthLayerSvg}${dayLayerSvg}${heroSvg}</g>`;
+
+  return svgWrap(W, H, p, defs + top + clipped + footer);
+}
+
+/**
+ * Smooth Target Month <-> 12-Month Horizon morph (shared 560x326 canvas).
+ * Slides the 12-month horizon strip in/out at top while gliding the calendar grid
+ * and summary panel between Month and Far-Out geometry.
+ */
+function renderMonthFarMorphSvg(
+  input: VizInput,
+  p: Palette,
+  now: Date,
+  dayEventCount: number,
+  conflicts: ConflictAnalysis,
+  morph: MonthFarMorphTransition,
+): string {
+  const W = 560;
+  const H = 326;
+  const farT = clamp01(morph.farT);
+  const slideT = clamp01(morph.slideT);
+
+  const hasConflict = !input.isAllDay && conflicts.overlappingTimed.length > 0;
+  const monthAccent = hasConflict ? p.amber : p.indigo;
+  const farAccent = hasConflict ? p.amber : p.blue;
+  const accent = lerpColor(monthAccent, farAccent, farT);
+  const accentSoft = lerpColor(hasConflict ? p.amberSoft : p.indigoSoft, hasConflict ? p.amberSoft : p.blueSoft, farT);
+  const accentBorder = lerpColor(
+    hasConflict ? p.amberBorder : p.indigoBorder,
+    hasConflict ? p.amberBorder : p.blueBorder,
+    farT,
+  );
+
+  const badge = hasConflict
+    ? conflicts.overlappingTimed.length === 1
+      ? `${conflicts.overlappingTimed[0].overlapMinutes}m Overlap`
+      : `${conflicts.overlappingTimed.length} Overlaps`
+    : formatRelativeBadge(input.startDate, input.endDate, input.isAllDay, now);
+
+  const top = svgTopBar(
+    W,
+    p,
+    input.title,
+    formatSubtitle(input.startDate, input.endDate, input.isAllDay, input.calendarTitle),
+    badge,
+    accent,
+    accentSoft,
+    accentBorder,
+  );
+
+  // 12-month horizon strip sliding down from top divider
+  const stripOpacity = clamp01(farT * 1.45);
+  let strip = "";
+  if (stripOpacity > 0.01) {
+    const sx = 4;
+    const sy = 50 + 12 * easeOutCubic(farT);
+    const sw = W - 8;
+    const gap = 4;
+    const mw = (sw - gap * 11) / 12;
+    const targetYm = input.startDate.getFullYear() * 12 + input.startDate.getMonth();
+    const nowYm = now.getFullYear() * 12 + now.getMonth();
+    strip += `<g opacity="${stripOpacity.toFixed(3)}">`;
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+      const ym = d.getFullYear() * 12 + d.getMonth();
+      const isNow = i === 0;
+      const isTarget = ym === targetYm;
+      const isBetween = ym > nowYm && ym < targetYm;
+      const showYr = i === 0 || d.getMonth() === 0 || isTarget;
+      const x = sx + i * (mw + gap);
+      const fill = isTarget ? accent : isNow ? p.todayBg : isBetween ? accentSoft : p.surface;
+      const brd = isTarget ? accent : isNow ? p.todayRing : p.border;
+      const tc = isTarget ? "#ffffff" : isNow ? p.coral : p.text2;
+      strip += `
+        <rect x="${x.toFixed(1)}" y="${sy.toFixed(1)}" width="${mw.toFixed(1)}" height="32" rx="7" fill="${fill}" fill-opacity="${isBetween ? 0.45 : 1}" stroke="${brd}"/>
+        <text x="${(x + mw / 2).toFixed(1)}" y="${(sy + 15).toFixed(1)}" text-anchor="middle" fill="${tc}" font-size="9.5" font-weight="650">${MONTH_SHORT[d.getMonth()]}</text>
+        <text x="${(x + mw / 2).toFixed(1)}" y="${(sy + 26).toFixed(1)}" text-anchor="middle" fill="${isTarget ? "rgba(255,255,255,0.85)" : p.text3}" font-size="8">${showYr ? `'${String(d.getFullYear()).slice(2)}` : ""}</text>
+      `;
+    }
+    strip += `</g>`;
+  }
+
+  // Interpolated Month grid
+  const year = input.startDate.getFullYear();
+  const month = input.startDate.getMonth();
+  const targetDay = input.startDate.getDate();
+  const targetKey = formatLocalDateOnly(input.startDate);
+  const cells = getMonthCells(year, month);
+  const rows = cells.length / 7;
+
+  const calX = 4;
+  const calY = 64 + (108 - 64) * farT;
+  const calW = 342 + (328 - 342) * farT;
+  const headerOffset = 42 + (36 - 42) * farT;
+  const cellW = calW / 7;
+  const mCellH = rows > 5 ? 29 : 34;
+  const fCellH = rows > 5 ? 23 : 27;
+  const cellH = mCellH + (fCellH - mCellH) * farT;
+
+  const cellPosAt = (idx: number) => {
+    const col = idx % 7;
+    const row = Math.floor(idx / 7);
+    return {
+      cx: calX + col * cellW + cellW / 2,
+      cy: calY + headerOffset + row * cellH + cellH / 2,
+    };
+  };
+
+  const toIdx = cells.findIndex((c) => c.dateKey === targetKey);
+  const fromIdx = cells.findIndex((c) => c.dateKey === morph.fromDayKey);
+  const hasPillGlide = toIdx >= 0 && fromIdx >= 0 && toIdx !== fromIdx;
+
+  let grid = `<text x="${calX}" y="${(calY + 14 - 2 * farT).toFixed(1)}" fill="${p.text}" font-size="${(13 - 0.5 * farT).toFixed(1)}" font-weight="650">${MONTH_NAMES[month]} ${year}</text>`;
+  ["S", "M", "T", "W", "T", "F", "S"].forEach((d, i) => {
+    grid += `<text x="${(calX + i * cellW + cellW / 2).toFixed(1)}" y="${(calY + 34 - 6 * farT).toFixed(1)}" text-anchor="middle" fill="${p.text3}" font-size="${(10 - 0.5 * farT).toFixed(1)}" font-weight="600">${d}</text>`;
+  });
+
+  const pillW = 30 - 2 * farT;
+  const pillH = 22 - 2 * farT;
+
+  cells.forEach((c, idx) => {
+    const { cx, cy } = cellPosAt(idx);
+    const isTarget = c.inMonth && c.day === targetDay;
+    if (isTarget && !hasPillGlide) {
+      grid += `<rect x="${(cx - pillW / 2).toFixed(1)}" y="${(cy - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="7" fill="${accent}"/>`;
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${c.day}</text>`;
+    } else {
+      grid += `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" fill="${c.inMonth ? p.text2 : p.text3}" fill-opacity="${c.inMonth ? 1 : 0.28}" font-size="11.2">${c.day}</text>`;
+    }
+  });
+
+  if (hasPillGlide) {
+    const fPos = cellPosAt(fromIdx);
+    const tPos = cellPosAt(toIdx);
+    const px = fPos.cx + (tPos.cx - fPos.cx) * slideT;
+    const py = fPos.cy + (tPos.cy - fPos.cy) * slideT;
+    grid += `<rect x="${(px - pillW / 2).toFixed(1)}" y="${(py - pillH / 2).toFixed(1)}" width="${pillW.toFixed(1)}" height="${pillH.toFixed(1)}" rx="7" fill="${accent}"/>`;
+    grid += `<text x="${px.toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">${targetDay}</text>`;
+  }
+
+  // Right card morphing smoothly between Month (362, 68, 212) and Far (348, 110, 170)
+  const rx = 362 + (348 - 362) * farT;
+  const rw = W - rx - 4;
+  const ry = 68 + (110 - 68) * farT;
+  const rh = 212 + (170 - 212) * farT;
+  const monthCardOp = clamp01(1 - farT * 2.2);
+  const farCardOp = clamp01((farT - 0.35) / 0.55);
+  const deltaDays = diffCalendarDays(now, input.startDate);
+  const weeksAway = Math.max(1, Math.round(Math.abs(deltaDays) / 7));
+  const timeText = input.isAllDay
+    ? "All-day event"
+    : `${formatShortTime(input.startDate)} – ${formatShortTime(input.endDate)}`;
+  const yrHeader = year !== now.getFullYear() ? "YEAR CHECK" : "FAR HORIZON";
+
+  const rightCard = `
+    <rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="12" fill="${p.surface}" stroke="${p.border}"/>
+    ${
+      monthCardOp > 0.01
+        ? `<g opacity="${monthCardOp.toFixed(3)}">
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 24).toFixed(1)}" fill="${p.text3}" font-size="10" font-weight="600" letter-spacing="0.5">TARGET DATE</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 48).toFixed(1)}" fill="${p.text}" font-size="17.5" font-weight="700">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 66).toFixed(1)}" fill="${accent}" font-size="11.5" font-weight="600">${escapeXml(timeText)}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 124).toFixed(1)}" fill="${p.text2}" font-size="11.5">${weeksAway} ${weeksAway === 1 ? "week" : "weeks"} from today</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 188).toFixed(1)}" fill="${p.text2}" font-size="10.5">${escapeXml(dayEventCount > 0 ? `${dayEventCount} other events that day` : `Calendar: ${truncate(input.calendarTitle || "Default", 16)}`)}</text>
+          </g>`
+        : ""
+    }
+    ${
+      farCardOp > 0.01
+        ? `<g opacity="${farCardOp.toFixed(3)}">
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 22).toFixed(1)}" fill="${p.text3}" font-size="9.5" font-weight="650" letter-spacing="0.5">${yrHeader}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 52).toFixed(1)}" fill="${accent}" font-size="26" font-weight="750" letter-spacing="-0.8">${year}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 74).toFixed(1)}" fill="${p.text}" font-size="12" font-weight="600">${DOW_SHORT[input.startDate.getDay()]}, ${MONTH_SHORT[month]} ${targetDay}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 93).toFixed(1)}" fill="${p.text2}" font-size="11">${deltaDays >= 0 ? `${deltaDays} days from today` : `${Math.abs(deltaDays)} days ago`}</text>
+            <text x="${(rx + 14).toFixed(1)}" y="${(ry + 150).toFixed(1)}" fill="${p.text2}" font-size="10.5" font-weight="550">${escapeXml(timeText)}</text>
+          </g>`
+        : ""
+    }
+  `;
+
+  const footText = input.isAllDay
+    ? "⌥←/→ ±1d · ⌥↑/↓ ±1wk · ↵ Save"
+    : hasConflict
+      ? "↵ Inspect Day Conflict · ⌘S Snap Free · ⌥←/→ ±1d · ⌘↵ Save"
+      : "↵ Day View · ⌥←/→ ±1d · ⌥↑/↓ ±1wk · ⌘↵ Save";
+  const footer = `
+    <rect x="4" y="${H - 32}" width="${W - 8}" height="26" rx="7" fill="${p.surface}" stroke="${p.border}"/>
+    <circle cx="18" cy="${H - 19}" r="3.5" fill="${accent}"/>
+    <text x="29" y="${H - 15}" fill="${p.text2}" font-size="10.8">${escapeXml(footText)}</text>
+  `;
+
+  return svgWrap(W, H, p, top + strip + grid + rightCard + footer);
 }
 
 function renderAmbiguousSvg(input: VizInput, p: Palette, now: Date): string {
@@ -2149,13 +3354,17 @@ export function renderEventVisualization(input: VizInput): VizResult {
   if (input.forceDayView && !input.isAllDay) {
     kind = conflicts.overlappingTimed.length > 0 ? "conflict" : "same-day";
     label = conflicts.overlappingTimed.length > 0 ? "Conflict Warning" : "Day Timeline";
-    svg = renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+    svg = input.monthDayZoom
+      ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
+      : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
   } else if (!input.isAllDay && conflicts.overlappingTimed.length > 0 && isNearTerm) {
     kind = "conflict";
     label = "Conflict Warning";
-    svg = input.weekDayZoom
-      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
-      : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+    svg = input.monthDayZoom
+      ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
+      : input.weekDayZoom
+        ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+        : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
   } else if (input.sourceTimezone && !input.isAllDay) {
     kind = "timezone";
     label = "Timezone Conversion";
@@ -2179,27 +3388,43 @@ export function renderEventVisualization(input: VizInput): VizResult {
   } else if (deltaDays === 0 && !input.isAllDay) {
     kind = "same-day";
     label = "Today Timeline";
-    svg = input.weekDayZoom
-      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
-      : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
+    svg = input.monthDayZoom
+      ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
+      : input.weekDayZoom
+        ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+        : renderDayTimelineSvg(input, p, now, conflicts, dayEventCount);
   } else if (isNearTerm && !input.isAllDay) {
     kind = "week-timed";
     label = "7-Day Week View";
-    svg = input.weekDayZoom
-      ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
-      : renderWeekTimedSvg(input, p, now);
+    svg = input.weekMonthMorph
+      ? renderWeekMonthMorphSvg(input, p, now, dayEventCount, conflicts, input.weekMonthMorph)
+      : input.weekDayZoom
+        ? renderWeekDayZoomSvg(input, p, now, conflicts, dayEventCount, input.weekDayZoom)
+        : renderWeekTimedSvg(input, p, now);
   } else if (isNearTerm && input.isAllDay) {
     kind = "week-allday";
     label = "7-Day Strip";
-    svg = renderWeekAllDaySvg(input, p, now);
+    svg = input.weekMonthMorph
+      ? renderWeekMonthMorphSvg(input, p, now, dayEventCount, conflicts, input.weekMonthMorph)
+      : renderWeekAllDaySvg(input, p, now);
   } else if (deltaDays > 90 || input.startDate.getFullYear() > now.getFullYear() + (now.getMonth() >= 10 ? 1 : 0)) {
     kind = "far";
     label = "12-Month Horizon";
-    svg = renderFarOutSvg(input, p, now, conflicts);
+    svg = input.monthFarMorph
+      ? renderMonthFarMorphSvg(input, p, now, dayEventCount, conflicts, input.monthFarMorph)
+      : input.monthDayZoom
+        ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
+        : renderFarOutSvg(input, p, now, conflicts);
   } else {
     kind = "month";
     label = "Target Month";
-    svg = renderMonthSvg(input, p, now, dayEventCount, conflicts);
+    svg = input.weekMonthMorph
+      ? renderWeekMonthMorphSvg(input, p, now, dayEventCount, conflicts, input.weekMonthMorph)
+      : input.monthDayZoom
+        ? renderMonthDayZoomSvg(input, p, now, dayEventCount, conflicts, input.monthDayZoom)
+        : input.monthFarMorph
+          ? renderMonthFarMorphSvg(input, p, now, dayEventCount, conflicts, input.monthFarMorph)
+          : renderMonthSvg(input, p, now, dayEventCount, conflicts);
   }
 
   const dataUri = `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;

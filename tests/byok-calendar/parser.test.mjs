@@ -10,9 +10,15 @@ import {
   validateCustomBaseUrl,
 } from "../../byok-calendar/dist-test/llm.js";
 import {
+  computeDaySlideFrame,
   computeDayTransitionFrame,
+  computeMonthDayZoomFrame,
+  computeMonthFarMorphFrame,
+  computeMonthSlideFrame,
   computeStableTimeAxis,
   computeWeekDayZoomFrame,
+  computeWeekMonthMorphFrame,
+  computeWeekSlideFrame,
   detectConflicts,
   renderEventVisualization,
 } from "../../byok-calendar/dist-test/viz.js";
@@ -934,4 +940,410 @@ test("resolveCalendarSelection honors savedDefaultCalendarId and falls back clea
   const stale = resolveCalendarSelection(cals, null, undefined, "c-deleted");
   assert.equal(stale.calendarId, "c-icloud");
   assert.equal(stale.source, "default");
+});
+
+test("all primary calendar scales share unified 560x326 viewBox for seamless morphing", () => {
+  const now = new Date(2026, 11, 10, 12, 0, 0);
+  const existing = [
+    {
+      id: "c1",
+      title: "Standup",
+      startDate: new Date(2026, 11, 10, 14, 0, 0).toISOString(),
+      endDate: new Date(2026, 11, 10, 15, 0, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Work",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  const cases = [
+    renderEventVisualization({
+      title: "Today Clear",
+      startDate: new Date(2026, 11, 10, 16, 0, 0),
+      endDate: new Date(2026, 11, 10, 17, 0, 0),
+      isAllDay: false,
+      existingEvents: existing,
+      appearance: "dark",
+      now,
+    }),
+    renderEventVisualization({
+      title: "Today Conflict",
+      startDate: new Date(2026, 11, 10, 14, 30, 0),
+      endDate: new Date(2026, 11, 10, 15, 30, 0),
+      isAllDay: false,
+      existingEvents: existing,
+      appearance: "dark",
+      now,
+    }),
+    renderEventVisualization({
+      title: "Week Timed",
+      startDate: new Date(2026, 11, 12, 14, 0, 0),
+      endDate: new Date(2026, 11, 12, 15, 0, 0),
+      isAllDay: false,
+      existingEvents: [],
+      appearance: "dark",
+      now,
+    }),
+    renderEventVisualization({
+      title: "Week AllDay",
+      startDate: new Date(2026, 11, 13, 0, 0, 0),
+      endDate: new Date(2026, 11, 13, 0, 0, 0),
+      isAllDay: true,
+      existingEvents: [],
+      appearance: "dark",
+      now,
+    }),
+    renderEventVisualization({
+      title: "Month Target",
+      startDate: new Date(2026, 11, 22, 14, 0, 0),
+      endDate: new Date(2026, 11, 22, 15, 0, 0),
+      isAllDay: false,
+      existingEvents: [],
+      appearance: "dark",
+      now,
+    }),
+    renderEventVisualization({
+      title: "Far Horizon",
+      startDate: new Date(2027, 6, 15, 14, 0, 0),
+      endDate: new Date(2027, 6, 15, 15, 0, 0),
+      isAllDay: false,
+      existingEvents: [],
+      appearance: "dark",
+      now,
+    }),
+  ];
+
+  for (const res of cases) {
+    assert.ok(res.svg.includes('viewBox="0 0 560 326"'), `Expected 560x326 for ${res.kind}`);
+    assert.ok(!res.svg.includes("NaN"), `Unexpected NaN in ${res.kind}`);
+  }
+});
+
+test("week <-> month spatial morph interpolates cleanly in both directions (timed and all-day)", () => {
+  const now = new Date(2026, 11, 10, 12, 0, 0);
+  const weekStart = new Date(2026, 11, 16, 18, 0, 0); // +6d (rolling week edge)
+  const weekEnd = new Date(2026, 11, 16, 19, 0, 0);
+  const monthStart = new Date(2026, 11, 17, 18, 0, 0); // +7d (target month)
+  const monthEnd = new Date(2026, 11, 17, 19, 0, 0);
+
+  // week -> month (timed)
+  const w2mEarly = computeWeekMonthMorphFrame(
+    "week-to-month",
+    "timed",
+    0.2,
+    "2026-12-16",
+    "2026-12-17",
+    weekStart,
+    weekEnd,
+    monthStart,
+    monthEnd,
+    false,
+  );
+  const w2mLate = computeWeekMonthMorphFrame(
+    "week-to-month",
+    "timed",
+    0.75,
+    "2026-12-16",
+    "2026-12-17",
+    weekStart,
+    weekEnd,
+    monthStart,
+    monthEnd,
+    false,
+  );
+  assert.ok(w2mEarly.morphT < w2mLate.morphT);
+
+  const w2mViz = renderEventVisualization({
+    title: "Team Dinner",
+    startDate: monthStart,
+    endDate: monthEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    weekMonthMorph: w2mLate,
+  });
+  assert.equal(w2mViz.kind, "month");
+  assert.ok(w2mViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(w2mViz.svg.includes('id="wm-chart-clip"'));
+  assert.ok(!w2mViz.svg.includes("NaN"));
+
+  // month -> week (timed)
+  const m2wEarly = computeWeekMonthMorphFrame(
+    "month-to-week",
+    "timed",
+    0.25,
+    "2026-12-16",
+    "2026-12-17",
+    monthStart,
+    monthEnd,
+    weekStart,
+    weekEnd,
+    false,
+  );
+  const m2wLate = computeWeekMonthMorphFrame(
+    "month-to-week",
+    "timed",
+    0.8,
+    "2026-12-16",
+    "2026-12-17",
+    monthStart,
+    monthEnd,
+    weekStart,
+    weekEnd,
+    false,
+  );
+  assert.ok(m2wEarly.morphT > m2wLate.morphT);
+
+  const m2wViz = renderEventVisualization({
+    title: "Team Dinner",
+    startDate: weekStart,
+    endDate: weekEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+    weekMonthMorph: m2wEarly,
+  });
+  assert.equal(m2wViz.kind, "week-timed");
+  assert.ok(m2wViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(m2wViz.svg.includes('id="wm-chart-clip"'));
+  assert.ok(!m2wViz.svg.includes("NaN"));
+
+  // month -> week (all-day)
+  const adWeekDate = new Date(2026, 11, 16, 0, 0, 0);
+  const adMonthDate = new Date(2026, 11, 17, 0, 0, 0);
+  const m2wAllDay = computeWeekMonthMorphFrame(
+    "month-to-week",
+    "allday",
+    0.5,
+    "2026-12-16",
+    "2026-12-17",
+    adMonthDate,
+    adMonthDate,
+    adWeekDate,
+    adWeekDate,
+    false,
+  );
+  const m2wAllDayViz = renderEventVisualization({
+    title: "Offsite",
+    startDate: adWeekDate,
+    endDate: adWeekDate,
+    isAllDay: true,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    weekMonthMorph: m2wAllDay,
+  });
+  assert.equal(m2wAllDayViz.kind, "week-allday");
+  assert.ok(m2wAllDayViz.svg.includes('id="wm-chart-clip"'));
+  assert.ok(!m2wAllDayViz.svg.includes("NaN"));
+});
+
+test("month/far <-> day zoom interpolates cleanly for Enter into Day View and Esc back out", () => {
+  const now = new Date(2026, 11, 10, 12, 0, 0);
+  const start = new Date(2026, 11, 22, 19, 0, 0);
+  const end = new Date(2026, 11, 22, 20, 0, 0);
+  const existing = [
+    {
+      id: "m1",
+      title: "Tennis",
+      startDate: new Date(2026, 11, 22, 18, 30, 0).toISOString(),
+      endDate: new Date(2026, 11, 22, 19, 30, 0).toISOString(),
+      isAllDay: false,
+      calendarTitle: "Calendar",
+      calendarColor: "#3B82F6",
+    },
+  ];
+
+  // Enter: month -> day (conflicting)
+  const enterFrame = computeMonthDayZoomFrame(
+    "month-to-day",
+    "month",
+    0.45,
+    "2026-12-22",
+    "2026-12-22",
+    start,
+    end,
+    start,
+    end,
+    true,
+    ["m1"],
+    "30m Overlap",
+  );
+  assert.ok(enterFrame.zoomT > 0 && enterFrame.zoomT < 1);
+  const enterViz = renderEventVisualization({
+    title: "Dinner",
+    startDate: start,
+    endDate: end,
+    isAllDay: false,
+    existingEvents: existing,
+    appearance: "dark",
+    now,
+    forceDayView: true,
+    monthDayZoom: enterFrame,
+  });
+  assert.equal(enterViz.kind, "conflict");
+  assert.ok(enterViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(enterViz.svg.includes('id="md-chart-clip"'));
+  assert.ok(!enterViz.svg.includes("NaN"));
+
+  // Exit: day -> far (clear)
+  const farStart = new Date(2027, 5, 10, 14, 0, 0);
+  const farEnd = new Date(2027, 5, 10, 15, 0, 0);
+  const exitFrame = computeMonthDayZoomFrame(
+    "day-to-month",
+    "far",
+    0.55,
+    "2027-06-10",
+    "2027-06-10",
+    farStart,
+    farEnd,
+    farStart,
+    farEnd,
+    false,
+    [],
+  );
+  const exitViz = renderEventVisualization({
+    title: "Conference",
+    startDate: farStart,
+    endDate: farEnd,
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+    monthDayZoom: exitFrame,
+  });
+  assert.equal(exitViz.kind, "far");
+  assert.ok(exitViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(exitViz.svg.includes('id="md-chart-clip"'));
+  assert.ok(!exitViz.svg.includes("NaN"));
+});
+
+test("month <-> far morph and intra-view slides render smoothly without NaN", () => {
+  const now = new Date(2026, 11, 10, 12, 0, 0);
+
+  // Month -> Far morph
+  const m2fEarly = computeMonthFarMorphFrame("month-to-far", 0.25, "2027-03-08", "2027-03-15");
+  const m2fLate = computeMonthFarMorphFrame("month-to-far", 0.75, "2027-03-08", "2027-03-15");
+  assert.ok(m2fEarly.farT < m2fLate.farT);
+  const m2fViz = renderEventVisualization({
+    title: "Summit",
+    startDate: new Date(2027, 2, 15, 10, 0, 0),
+    endDate: new Date(2027, 2, 15, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    monthFarMorph: m2fLate,
+  });
+  assert.equal(m2fViz.kind, "far");
+  assert.ok(m2fViz.svg.includes('viewBox="0 0 560 326"'));
+  assert.ok(!m2fViz.svg.includes("NaN"));
+
+  // Intra-week slide (timed & all-day)
+  const wSlide = computeWeekSlideFrame(
+    0.5,
+    "2026-12-11",
+    "2026-12-12",
+    new Date(2026, 11, 11, 14, 0, 0),
+    new Date(2026, 11, 11, 15, 0, 0),
+    new Date(2026, 11, 12, 14, 30, 0),
+    new Date(2026, 11, 12, 15, 30, 0),
+  );
+  const wTimedSlideViz = renderEventVisualization({
+    title: "Sync",
+    startDate: new Date(2026, 11, 12, 14, 30, 0),
+    endDate: new Date(2026, 11, 12, 15, 30, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    weekSlide: wSlide,
+  });
+  assert.equal(wTimedSlideViz.kind, "week-timed");
+  assert.ok(!wTimedSlideViz.svg.includes("NaN"));
+
+  const wAllDaySlideViz = renderEventVisualization({
+    title: "Holiday",
+    startDate: new Date(2026, 11, 12, 0, 0, 0),
+    endDate: new Date(2026, 11, 12, 0, 0, 0),
+    isAllDay: true,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    weekSlide: wSlide,
+  });
+  assert.equal(wAllDaySlideViz.kind, "week-allday");
+  assert.ok(!wAllDaySlideViz.svg.includes("NaN"));
+
+  // Intra-month same-month pill glide & cross-month directional page slide
+  const mSame = computeMonthSlideFrame(0.5, "2026-12-20", "2026-12-21");
+  assert.equal(mSame.crossMonthDir, 0);
+  const mSameViz = renderEventVisualization({
+    title: "Checkup",
+    startDate: new Date(2026, 11, 21, 10, 0, 0),
+    endDate: new Date(2026, 11, 21, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "light",
+    now,
+    monthSlide: mSame,
+  });
+  assert.equal(mSameViz.kind, "month");
+  assert.ok(!mSameViz.svg.includes("NaN"));
+
+  const mCross = computeMonthSlideFrame(0.5, "2026-12-31", "2027-01-01");
+  assert.equal(mCross.crossMonthDir, 1);
+  const mCrossViz = renderEventVisualization({
+    title: "New Year",
+    startDate: new Date(2027, 0, 1, 10, 0, 0),
+    endDate: new Date(2027, 0, 1, 11, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    monthSlide: mCross,
+  });
+  assert.equal(mCrossViz.kind, "month");
+  assert.ok(!mCrossViz.svg.includes("NaN"));
+
+  // Intra-day vertical time slide & horizontal day-page slide
+  const dVert = computeDaySlideFrame(
+    0.5,
+    new Date(2026, 11, 10, 14, 0, 0),
+    new Date(2026, 11, 10, 15, 0, 0),
+    new Date(2026, 11, 10, 14, 30, 0),
+    new Date(2026, 11, 10, 15, 30, 0),
+    false,
+    [],
+    undefined,
+    0,
+  );
+  assert.equal(dVert.pageSlideOffsetX, 0);
+  const dPage = computeDaySlideFrame(
+    0.4,
+    new Date(2026, 11, 20, 14, 0, 0),
+    new Date(2026, 11, 20, 15, 0, 0),
+    new Date(2026, 11, 21, 14, 0, 0),
+    new Date(2026, 11, 21, 15, 0, 0),
+    false,
+    [],
+    undefined,
+    1,
+  );
+  assert.ok((dPage.pageSlideOffsetX ?? 0) > 0);
+  const dPageViz = renderEventVisualization({
+    title: "Day Page",
+    startDate: new Date(2026, 11, 21, 14, 0, 0),
+    endDate: new Date(2026, 11, 21, 15, 0, 0),
+    isAllDay: false,
+    existingEvents: [],
+    appearance: "dark",
+    now,
+    forceDayView: true,
+    dayTransition: dPage,
+  });
+  assert.equal(dPageViz.kind, "same-day");
+  assert.ok(!dPageViz.svg.includes("NaN"));
 });
