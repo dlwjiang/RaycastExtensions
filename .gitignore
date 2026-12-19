@@ -8,3 +8,4 @@ assets/compiled_raycast_swift/
 .raycast-swift-build/
 *.log
 _prototypes/raw-screenshots/*.mov
+_prototypes/raw-screenshots/*.mp4
